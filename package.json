@@ -9,6 +9,7 @@
     "packages/*"
   ],
   "scripts": {
+    "start": "node scripts/dev.mjs --open",
     "dev": "node scripts/dev.mjs",
     "dev:server": "npm -w @snoakari/server run dev",
     "dev:studio": "npm -w @snoakari/studio run dev",

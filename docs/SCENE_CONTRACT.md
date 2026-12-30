@@ -35,7 +35,7 @@ export default defineScene({
   // 可选：场景挂载时初始化一次自定义 WebGL2 / FBO / 缓存
   async init(env) {},
 
-  // 可选：离线导出或异步资源就绪钩子（确保第 0 帧无空白/闪烁）
+  // 可选：离线导出或异步资源就绪钩子（确保首帧无空白/闪烁）
   async prepareFrame(t, duration, params, lib) {
     // 例如: await lib.ensureImage(String(params.logo || ''));
   },
@@ -61,9 +61,10 @@ export default defineScene({
 
 ---
 
-## 3. 工作区与本地 API（供 Agent 查询）
+## 3. 本地工作区 API（供 Agent 查询）
 
 - `GET /api/scenes`：查询当前已发现的场景列表
 - `GET /api/assets?kind=image|audio|font`：查询已上传到磁盘素材库的资产与 `asset://<id>` 引用
 - `GET /api/state` & `GET /api/presets`：读取当前工作台参数与命名预设
+- `GET /api/capabilities` & `GET /api/exports`：查询本机 FFmpeg/ProRes 能力与最近导出列表
 - 语法校验：`npm run scene:check`

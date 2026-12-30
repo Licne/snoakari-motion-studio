@@ -5,7 +5,8 @@ dist/
 Thumbs.db
 
 # Keep only the built-in demo-snoakari sample scene and workspace markers in Git.
-# All user scenes, uploaded assets, presets, exports, and local state stay local-only.
+# All user scenes, uploaded assets, presets, exports, local state, and local memory stay local-only.
+.local/
 workspace/scenes/*
 !workspace/scenes/demo-snoakari/
 workspace/assets/*
