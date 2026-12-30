@@ -1,0 +1,16 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+workspace/exports/
+workspace/assets/image/
+workspace/assets/audio/
+workspace/assets/font/
+workspace/assets/video/
+workspace/presets/thumbs/
+workspace/presets/_memory.json
+workspace/state.json
+!workspace/exports/.gitkeep
+!workspace/assets/.gitkeep
+!workspace/presets/.gitkeep

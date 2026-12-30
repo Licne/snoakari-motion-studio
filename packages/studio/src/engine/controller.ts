@@ -1,0 +1,522 @@
+import {
+  AssetMediaManager,
+  ExportAbortedError,
+  LegacySceneLoader,
+  LiveAudioPlayer,
+  SceneHost,
+  clamp,
+  exportPngSequenceToDisk,
+  exportWavToDisk,
+  exportWebmToDisk,
+  type AssetRecord,
+  type ExportFinalizeResult,
+  type ExportProgress,
+  type SceneEntryInfo,
+  type SceneParams,
+  type SceneSpec,
+  type StudioBridge
+} from '@snoakari/core';
+import { BG_EXPORT_FILLS } from '../i18n/index.js';
+import { HttpStudioBridge } from '../bridge/httpBridge.js';
+
+export interface LoadedSceneRecord {
+  info: SceneEntryInfo;
+  spec: SceneSpec;
+}
+
+export interface TimelineSnapshot {
+  currentTime: number;
+  duration: number;
+}
+
+type TimelineListener = (snap: TimelineSnapshot) => void;
+type PlayingChangeListener = (playing: boolean) => void;
+
+export interface EngineStateAccessor {
+  getDuration: () => number;
+  getLoop: () => boolean;
+  getParams: () => SceneParams;
+  getLogicalSize: () => { width: number; height: number };
+  getPreviewQuality: () => 'auto' | 'half' | 'full';
+  getBgMode: () => 'checker' | 'dark' | 'light' | 'green' | 'blue';
+  getObsMode: () => boolean;
+  getAudioSettings: () => { enabled: boolean; volume: number };
+  getCodec: () => 'vp8' | 'vp9';
+}
+
+/**
+ * Decoupled 60fps Canvas & WebAudio controller.
+ * - Uses Dirty-Flag rendering: 0 canvas draws per second when paused.
+ * - Notifies timeline UI via transient subscription (0 React component re-renders during playback).
+ * - Handles seamless in-place Vite HMR reloads and direct-to-disk streaming exports.
+ */
+export class StudioEngineController {
+  readonly bridge: StudioBridge;
+  readonly media: AssetMediaManager;
+  readonly legacyLoader: LegacySceneLoader;
+  readonly host: SceneHost;
+  readonly audio: LiveAudioPlayer;
+
+  private canvas: HTMLCanvasElement | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
+  private wrapperEl: HTMLElement | null = null;
+  private accessor: EngineStateAccessor | null = null;
+
+  private currentTime = 0;
+  private playing = false;
+  private lastTs = 0;
+  private dirty = true;
+  private isExporting = false;
+  private exportBgFill: string | null = null;
+  private exportAbort: AbortController | null = null;
+  private rafId: number | null = null;
+  private renderCountForDiag = 0;
+
+  private timelineListeners = new Set<TimelineListener>();
+  private playingListeners = new Set<PlayingChangeListener>();
+  private loadedFonts = new Set<string>();
+
+  constructor(bridge?: StudioBridge) {
+    this.bridge = bridge ?? new HttpStudioBridge('/api');
+    this.media = new AssetMediaManager(ref => this.bridge.resolveAssetUrl(ref));
+    this.legacyLoader = new LegacySceneLoader(this.media);
+    this.host = new SceneHost(this.media);
+    this.audio = new LiveAudioPlayer(this.media);
+
+    // Re-render 1 frame whenever an async image finishes loading
+    this.media.onImageLoaded(() => {
+      this.markDirty();
+    });
+  }
+
+  bindStateAccessor(accessor: EngineStateAccessor): void {
+    this.accessor = accessor;
+  }
+
+  attachCanvas(canvas: HTMLCanvasElement | null, wrapperEl: HTMLElement | null): void {
+    this.canvas = canvas;
+    this.wrapperEl = wrapperEl;
+    this.ctx = canvas ? canvas.getContext('2d', { alpha: true }) : null;
+    if (canvas) {
+      this.syncCanvasBackingSize();
+      this.markDirty();
+      this.startLoop();
+    } else {
+      this.stopLoop();
+    }
+  }
+
+  subscribeTimeline(cb: TimelineListener): () => void {
+    this.timelineListeners.add(cb);
+    cb({ currentTime: this.currentTime, duration: this.accessor?.getDuration() ?? 5 });
+    return () => this.timelineListeners.delete(cb);
+  }
+
+  subscribePlaying(cb: PlayingChangeListener): () => void {
+    this.playingListeners.add(cb);
+    return () => this.playingListeners.delete(cb);
+  }
+
+  private emitTimeline(): void {
+    const duration = this.accessor?.getDuration() ?? 5;
+    const snap = { currentTime: clamp(this.currentTime, 0, duration), duration };
+    for (const cb of this.timelineListeners) cb(snap);
+  }
+
+  private setPlayingInternal(next: boolean): void {
+    if (this.playing === next) return;
+    this.playing = next;
+    for (const cb of this.playingListeners) cb(next);
+  }
+
+  getCurrentTime(): number {
+    return this.currentTime;
+  }
+
+  isPlaying(): boolean {
+    return this.playing;
+  }
+
+  getRenderCount(): number {
+    return this.renderCountForDiag;
+  }
+
+  markDirty(): void {
+    this.dirty = true;
+  }
+
+  private startLoop(): void {
+    if (this.rafId !== null) return;
+    this.lastTs = performance.now();
+    const tick = (ts: number) => {
+      this.rafId = requestAnimationFrame(tick);
+      if (!Number.isFinite(ts)) return;
+      if (!this.lastTs) this.lastTs = ts;
+      const dt = clamp((ts - this.lastTs) / 1000, 0, 0.05);
+      this.lastTs = ts;
+
+      if (this.isExporting || !this.canvas || !this.ctx || !this.accessor) return;
+
+      const duration = this.accessor.getDuration();
+      let shouldRender = this.dirty;
+
+      if (this.playing) {
+        this.currentTime += dt;
+        if (this.currentTime >= duration) {
+          if (this.accessor.getLoop()) {
+            this.currentTime = duration > 0 ? this.currentTime % duration : 0;
+            void this.playAudioFrom(0);
+          } else {
+            this.currentTime = duration;
+            this.setPlayingInternal(false);
+          }
+        }
+        shouldRender = true;
+      }
+
+      if (!shouldRender) return;
+
+      this.dirty = false;
+      this.renderCurrentFrameSync();
+      this.emitTimeline();
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  private stopLoop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  getActiveRenderScale(): number {
+    if (!this.accessor) return 1;
+    if (this.isExporting || this.accessor.getObsMode()) return 1;
+    const quality = this.accessor.getPreviewQuality();
+    if (quality === 'full') return 1;
+    if (quality === 'half') return 0.5;
+    const dispW = this.wrapperEl?.clientWidth || 0;
+    const { width } = this.accessor.getLogicalSize();
+    if (!dispW || !width) return 1;
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    return clamp((dispW * dpr) / width, 0.35, 1);
+  }
+
+  syncCanvasBackingSize(): void {
+    if (!this.canvas || !this.accessor) return;
+    const { width, height } = this.accessor.getLogicalSize();
+    const scale = this.getActiveRenderScale();
+    const bw = Math.max(2, Math.round((width * scale) / 2) * 2);
+    const bh = Math.max(2, Math.round((height * scale) / 2) * 2);
+    if (this.canvas.width !== bw || this.canvas.height !== bh) {
+      this.canvas.width = bw;
+      this.canvas.height = bh;
+      this.markDirty();
+    }
+  }
+
+  renderCurrentFrameSync(): void {
+    if (!this.canvas || !this.ctx || !this.accessor) return;
+    const { width, height } = this.accessor.getLogicalSize();
+    this.host.renderFrameSync({
+      canvas: this.canvas,
+      ctx: this.ctx,
+      logicalWidth: width,
+      logicalHeight: height,
+      t: this.currentTime,
+      duration: this.accessor.getDuration(),
+      params: this.accessor.getParams(),
+      exportBgFill: this.exportBgFill
+    });
+    this.renderCountForDiag++;
+  }
+
+  collectAudioDataSources(scene: SceneSpec | null, params: SceneParams): string[] {
+    const out: string[] = [];
+    if (!scene) return out;
+    for (const f of scene.schema || []) {
+      if (f.type === 'audio') {
+        const v = params[f.key];
+        if (typeof v === 'string' && v.trim()) out.push(v);
+      }
+    }
+    if (Array.isArray(scene.meta?.audioAssets)) {
+      for (const a of scene.meta.audioAssets) out.push(a);
+    }
+    return out;
+  }
+
+  async playAudioFrom(offsetSec: number): Promise<void> {
+    if (!this.accessor) return;
+    const scene = this.host.getActiveScene();
+    if (!scene) return;
+    const { enabled, volume } = this.accessor.getAudioSettings();
+    const params = this.accessor.getParams();
+    await this.audio.playFrom({
+      scene,
+      duration: this.accessor.getDuration(),
+      params,
+      offsetSec,
+      volume,
+      enabled,
+      audioDataSources: this.collectAudioDataSources(scene, params),
+      getLiveTime: () => this.currentTime,
+      isStillPlaying: () => this.playing
+    });
+  }
+
+  replay(withAudio = true): void {
+    this.currentTime = 0;
+    this.lastTs = performance.now();
+    this.setPlayingInternal(true);
+    this.markDirty();
+    this.emitTimeline();
+    if (withAudio) void this.playAudioFrom(0);
+  }
+
+  pause(): void {
+    this.setPlayingInternal(false);
+    this.audio.stop();
+  }
+
+  resume(): void {
+    const duration = this.accessor?.getDuration() ?? 5;
+    if (this.currentTime >= duration - 0.01) {
+      this.replay(true);
+      return;
+    }
+    this.lastTs = performance.now();
+    this.setPlayingInternal(true);
+    void this.playAudioFrom(this.currentTime);
+  }
+
+  togglePlayPause(): void {
+    if (this.playing) this.pause();
+    else this.resume();
+  }
+
+  seekTo(t: number): void {
+    const duration = this.accessor?.getDuration() ?? 5;
+    this.currentTime = clamp(t, 0, duration);
+    this.markDirty();
+    this.emitTimeline();
+  }
+
+  clampCurrentTimeToDuration(duration: number): void {
+    if (this.currentTime > duration) {
+      this.currentTime = duration;
+    }
+    this.markDirty();
+    this.emitTimeline();
+  }
+
+  async mountScene(spec: SceneSpec | null, preserveTime = false): Promise<void> {
+    const { width, height } = this.accessor?.getLogicalSize() ?? { width: 1920, height: 1080 };
+    this.audio.stop();
+    this.audio.invalidateCache();
+    await this.host.mountScene(spec, width, height);
+    if (!preserveTime) {
+      this.currentTime = 0;
+    }
+    this.syncCanvasBackingSize();
+    this.markDirty();
+    this.emitTimeline();
+  }
+
+  async loadSceneEntry(info: SceneEntryInfo, cacheBust?: number): Promise<SceneSpec | null> {
+    const ts = cacheBust ?? Date.now();
+    if (info.kind === 'module') {
+      const mod = (await import(/* @vite-ignore */ `${info.entry}?t=${ts}`)) as {
+        default?: SceneSpec;
+        scene?: SceneSpec;
+      };
+      const spec = mod.default || mod.scene || null;
+      if (!spec || !spec.meta?.id || typeof spec.render !== 'function') {
+        console.warn('[SnoAkari] Invalid module scene export:', info.entry);
+        return null;
+      }
+      return spec;
+    }
+
+    const bustedAssets = info.legacyAssets.map(a => `${a}?t=${ts}`);
+    return await this.legacyLoader.loadLegacyScene(`${info.entry}?t=${ts}`, bustedAssets);
+  }
+
+  async preloadPersistedFonts(assets: AssetRecord[]): Promise<void> {
+    for (const a of assets) {
+      if (a.kind !== 'font' || !a.fontFamily) continue;
+      if (this.loadedFonts.has(a.fontFamily)) continue;
+      try {
+        const res = await fetch(a.url);
+        if (!res.ok) continue;
+        const buf = await res.arrayBuffer();
+        const face = new FontFace(a.fontFamily, buf);
+        await face.load();
+        document.fonts.add(face);
+        this.loadedFonts.add(a.fontFamily);
+      } catch (err) {
+        console.warn('[SnoAkari] Failed to restore persisted font:', a.name, err);
+      }
+    }
+  }
+
+  async registerUploadedFont(asset: AssetRecord, fileBuffer: ArrayBuffer): Promise<void> {
+    if (!asset.fontFamily) return;
+    if (this.loadedFonts.has(asset.fontFamily)) return;
+    const face = new FontFace(asset.fontFamily, fileBuffer);
+    await face.load();
+    document.fonts.add(face);
+    this.loadedFonts.add(asset.fontFamily);
+  }
+
+  captureThumbnailDataUrl(maxWidth = 320): string | undefined {
+    if (!this.canvas || this.canvas.width <= 0 || this.canvas.height <= 0) return undefined;
+    try {
+      const ratio = this.canvas.height / this.canvas.width;
+      const w = Math.min(maxWidth, this.canvas.width);
+      const h = Math.max(2, Math.round(w * ratio));
+      const tmp = document.createElement('canvas');
+      tmp.width = w;
+      tmp.height = h;
+      const tctx = tmp.getContext('2d');
+      if (!tctx) return undefined;
+      tctx.fillStyle = '#15161b';
+      tctx.fillRect(0, 0, w, h);
+      tctx.drawImage(this.canvas, 0, 0, w, h);
+      const webp = tmp.toDataURL('image/webp', 0.82);
+      return webp.startsWith('data:image/webp') ? webp : tmp.toDataURL('image/png');
+    } catch {
+      return undefined;
+    }
+  }
+
+  cancelExport(): void {
+    this.exportAbort?.abort();
+  }
+
+  async runExport(
+    format: 'webm' | 'png-sequence' | 'wav',
+    onProgress: (p: ExportProgress) => void
+  ): Promise<ExportFinalizeResult | null> {
+    const scene = this.host.getActiveScene();
+    if (!scene || !this.canvas || !this.ctx || !this.accessor || this.isExporting) return null;
+
+    const ac = new AbortController();
+    this.exportAbort = ac;
+    this.isExporting = true;
+    const prevPlaying = this.playing;
+    const prevTime = this.currentTime;
+    this.pause();
+
+    const mode = this.accessor.getBgMode();
+    const duration = this.accessor.getDuration();
+    const params = { ...this.accessor.getParams() };
+    const { width, height } = this.accessor.getLogicalSize();
+    const { enabled: includeAudio, volume } = this.accessor.getAudioSettings();
+    const codec = this.accessor.getCodec();
+    const modeSuffix = mode === 'checker' ? 'alpha' : mode;
+    const audioDataSources = this.collectAudioDataSources(scene, params);
+
+    this.exportBgFill = BG_EXPORT_FILLS[mode] ?? null;
+    this.syncCanvasBackingSize();
+
+    const canvas = this.canvas;
+    const ctx = this.ctx;
+
+    const warmup = async () => {
+      await this.host.warmupForExport({
+        canvas,
+        ctx,
+        logicalWidth: width,
+        logicalHeight: height,
+        t: 0,
+        duration,
+        params,
+        exportBgFill: this.exportBgFill
+      });
+    };
+
+    const renderAtTime = async (t: number) => {
+      this.currentTime = t;
+      await this.host.renderFrameAsync({
+        canvas,
+        ctx,
+        logicalWidth: width,
+        logicalHeight: height,
+        t,
+        duration,
+        params,
+        exportBgFill: this.exportBgFill
+      });
+      this.emitTimeline();
+    };
+
+    try {
+      if (format === 'webm') {
+        return await exportWebmToDisk({
+          bridge: this.bridge,
+          canvas,
+          scene,
+          duration,
+          fps: 60,
+          params,
+          hasAlpha: mode === 'checker',
+          modeSuffix,
+          preferredCodec: codec,
+          includeAudio,
+          volume,
+          audioDataSources,
+          media: this.media,
+          warmup,
+          renderAtTime,
+          onProgress,
+          signal: ac.signal
+        });
+      }
+
+      if (format === 'png-sequence') {
+        return await exportPngSequenceToDisk({
+          bridge: this.bridge,
+          canvas,
+          scene,
+          duration,
+          fps: 60,
+          modeSuffix,
+          warmup,
+          renderAtTime,
+          onProgress,
+          signal: ac.signal
+        });
+      }
+
+      return await exportWavToDisk({
+        bridge: this.bridge,
+        scene,
+        duration,
+        params,
+        volume,
+        audioDataSources,
+        media: this.media,
+        onProgress,
+        signal: ac.signal
+      });
+    } catch (err) {
+      if (err instanceof ExportAbortedError) return null;
+      throw err;
+    } finally {
+      this.exportAbort = null;
+      this.exportBgFill = null;
+      this.isExporting = false;
+      this.currentTime = prevTime;
+      this.syncCanvasBackingSize();
+      this.markDirty();
+      this.emitTimeline();
+      if (prevPlaying) {
+        this.lastTs = performance.now();
+      }
+    }
+  }
+}
+
+export const studioEngine = new StudioEngineController();

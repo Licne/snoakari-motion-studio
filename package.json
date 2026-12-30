@@ -1,0 +1,23 @@
+{
+  "name": "snoakari-motion-studio",
+  "version": "1.0.0",
+  "license": "AGPL-3.0",
+  "private": true,
+  "type": "module",
+  "description": "AI-first local motion graphics & video rendering studio powered by native Canvas 2D, WebGL2, Web Audio, and WebCodecs.",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:server": "npm -w @snoakari/server run dev",
+    "dev:studio": "npm -w @snoakari/studio run dev",
+    "build": "npm -w @snoakari/core run build && npm -w @snoakari/server run build && npm -w @snoakari/studio run build",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "scene:check": "node scripts/check-scenes.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.8.0"
+  }
+}
