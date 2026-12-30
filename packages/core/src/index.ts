@@ -4,6 +4,7 @@ export * from './lib/typography.js';
 export * from './lib/audio.js';
 export * from './lib/webgl.js';
 export * from './exporter/alphaSplitter.js';
+export * from './exporter/yield.js';
 export * from './exporter/pipeline.js';
 export * from './runtime/legacyAdapter.js';
 export * from './runtime/audioPlayer.js';

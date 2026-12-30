@@ -4,16 +4,23 @@ import {
   type AssetKind,
   type AssetRecord,
   type BgMode,
+  type ExportFileItem,
   type ExportFinalizeResult,
   type ExportFormat,
+  type ExportFps,
   type ExportProgress,
+  type ExportQualityPreset,
+  type ExportScale,
+  type ExportVideoContainer,
   type GlobalPrefs,
   type LangCode,
+  type Mp4Codec,
   type PresetEntry,
   type PreviewQuality,
   type SceneMemory,
   type SceneParams,
   type SceneSpec,
+  type ServerCapabilities,
   type WebmCodec
 } from '@snoakari/core';
 import { I18N, RES_PRESETS, detectInitialLang, tLabel } from '../i18n/index.js';
@@ -50,9 +57,19 @@ interface StudioStore {
 
   sfxEnabled: boolean;
   sfxVolume: number;
+  exportContainer: ExportVideoContainer;
+  mp4Codec: Mp4Codec;
   codec: WebmCodec;
+  exportFps: ExportFps;
+  exportQuality: ExportQualityPreset;
+  exportScale: ExportScale;
+  exportRangeEnabled: boolean;
+  exportRangeStart: number;
+  exportRangeEnd: number;
   exportMoreOpen: boolean;
 
+  capabilities: ServerCapabilities;
+  exportHistory: ExportFileItem[];
   assets: AssetRecord[];
   memoryByScene: Record<string, SceneMemory>;
   presetsByScene: Record<string, PresetEntry[]>;
@@ -88,7 +105,14 @@ interface StudioStore {
   setObsMode: (on: boolean) => void;
   setSfxEnabled: (on: boolean) => void;
   setSfxVolume: (vol: number) => void;
+  setExportContainer: (container: ExportVideoContainer) => void;
+  setMp4Codec: (codec: Mp4Codec) => void;
   setCodec: (codec: WebmCodec) => void;
+  setExportFps: (fps: ExportFps) => void;
+  setExportQuality: (q: ExportQualityPreset) => void;
+  setExportScale: (scale: ExportScale) => void;
+  setExportRangeEnabled: (on: boolean) => void;
+  setExportRange: (start: number, end: number) => void;
   toggleExportMore: () => void;
 
   uploadAssetAndBind: (fieldKey: string, file: File, kind: AssetKind) => Promise<void>;
@@ -103,6 +127,9 @@ interface StudioStore {
   startExport: (format: ExportFormat) => Promise<void>;
   cancelExport: () => void;
   revealLastExport: () => Promise<void>;
+  revealExportPath: (outputPath: string) => Promise<void>;
+  deleteExportItem: (name: string) => Promise<void>;
+  refreshExportHistory: () => Promise<void>;
   showToast: (message: string, isError?: boolean) => void;
 }
 
@@ -189,7 +216,12 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       previewQuality: s.previewQuality,
       sfxEnabled: s.sfxEnabled,
       sfxVolume: s.sfxVolume,
+      exportContainer: s.exportContainer,
+      mp4Codec: s.mp4Codec,
       codec: s.codec,
+      exportFps: s.exportFps,
+      exportQuality: s.exportQuality,
+      exportScale: s.exportScale,
       exportMoreOpen: s.exportMoreOpen,
       lastSceneId: s.activeId
     };
@@ -221,7 +253,19 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     getBgMode: () => get().bgMode,
     getObsMode: () => get().obsMode,
     getAudioSettings: () => ({ enabled: get().sfxEnabled, volume: get().sfxVolume }),
-    getCodec: () => get().codec
+    getExportSettings: () => {
+      const s = get();
+      return {
+        mp4Codec: s.mp4Codec,
+        webmCodec: s.codec,
+        fps: s.exportFps,
+        quality: s.exportQuality,
+        scale: s.exportScale,
+        rangeEnabled: s.exportRangeEnabled,
+        rangeStart: s.exportRangeStart,
+        rangeEnd: s.exportRangeEnd
+      };
+    }
   });
 
   studioEngine.subscribePlaying(playing => {
@@ -253,9 +297,19 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
     sfxEnabled: true,
     sfxVolume: 0.8,
+    exportContainer: 'mp4',
+    mp4Codec: 'avc',
     codec: 'vp8',
+    exportFps: 60,
+    exportQuality: 'high',
+    exportScale: 1,
+    exportRangeEnabled: false,
+    exportRangeStart: 0,
+    exportRangeEnd: 5.0,
     exportMoreOpen: false,
 
+    capabilities: { ffmpegAvailable: false, proresSupported: false },
+    exportHistory: [],
     assets: [],
     memoryByScene: {},
     presetsByScene: {},
@@ -280,7 +334,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
     async boot() {
       if (get().booted) return;
-      const [wsState, assets, presetsByScene, sceneEntries] = await Promise.all([
+      const [wsState, assets, presetsByScene, sceneEntries, capabilities, exportHistory] = await Promise.all([
         studioEngine.bridge.getWorkspaceState().catch(() => ({
           prefs: {} as GlobalPrefs,
           pinnedIds: [] as string[],
@@ -288,7 +342,9 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         })),
         studioEngine.bridge.listAssets().catch(() => [] as AssetRecord[]),
         studioEngine.bridge.listAllPresets().catch(() => ({}) as Record<string, PresetEntry[]>),
-        studioEngine.bridge.listScenes().catch(() => [])
+        studioEngine.bridge.listScenes().catch(() => []),
+        studioEngine.bridge.getCapabilities().catch(() => ({ ffmpegAvailable: false, proresSupported: false })),
+        studioEngine.bridge.listExports().catch(() => [] as ExportFileItem[])
       ]);
 
       await studioEngine.preloadPersistedFonts(assets);
@@ -319,8 +375,25 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         previewQuality: prefs.previewQuality || 'auto',
         sfxEnabled: typeof prefs.sfxEnabled === 'boolean' ? prefs.sfxEnabled : true,
         sfxVolume: typeof prefs.sfxVolume === 'number' ? prefs.sfxVolume : 0.8,
+        exportContainer:
+          prefs.exportContainer === 'prores-mov' && capabilities.proresSupported
+            ? 'prores-mov'
+            : prefs.exportContainer === 'webm' || prefs.exportContainer === 'mp4'
+              ? prefs.exportContainer
+              : (prefs.bgMode || 'checker') === 'checker'
+                ? 'webm'
+                : 'mp4',
+        mp4Codec: prefs.mp4Codec === 'hevc' ? 'hevc' : 'avc',
         codec: prefs.codec === 'vp9' ? 'vp9' : 'vp8',
+        exportFps: prefs.exportFps && [24, 25, 30, 60].includes(prefs.exportFps) ? prefs.exportFps : 60,
+        exportQuality:
+          prefs.exportQuality && ['medium', 'high', 'very-high'].includes(prefs.exportQuality)
+            ? prefs.exportQuality
+            : 'high',
+        exportScale: prefs.exportScale && [0.5, 1, 2].includes(prefs.exportScale) ? prefs.exportScale : 1,
         exportMoreOpen: Boolean(prefs.exportMoreOpen),
+        capabilities,
+        exportHistory,
         pinnedIds: wsState.pinnedIds || [],
         memoryByScene: wsState.memory || {},
         assets,
@@ -458,6 +531,9 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         params,
         duration,
         loop,
+        exportRangeEnabled: false,
+        exportRangeStart: 0,
+        exportRangeEnd: duration,
         logicalW: res.logicalW,
         logicalH: res.logicalH,
         resPresetId: res.effectivePresetId,
@@ -552,7 +628,11 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const min = activeSpec?.meta.minDuration ?? 0.5;
       const max = activeSpec?.meta.maxDuration ?? 3600;
       const clamped = clamp(Number.isFinite(dur) ? dur : 5.0, min, max);
-      set({ duration: clamped });
+      set({
+        duration: clamped,
+        exportRangeStart: clamp(get().exportRangeStart, 0, Math.max(0, clamped - 0.1)),
+        exportRangeEnd: clamp(get().exportRangeEnd, 0.1, clamped)
+      });
       studioEngine.audio.invalidateCache();
       studioEngine.clampCurrentTimeToDuration(clamped);
       if (get().activeId) scheduleMemorySave(get().activeId!);
@@ -588,9 +668,50 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       persistPrefs();
     },
 
+    setExportContainer(exportContainer) {
+      set({ exportContainer });
+      persistPrefs();
+    },
+
+    setMp4Codec(mp4Codec) {
+      set({ mp4Codec });
+      persistPrefs();
+    },
+
     setCodec(codec) {
       set({ codec });
       persistPrefs();
+    },
+
+    setExportFps(exportFps) {
+      set({ exportFps });
+      persistPrefs();
+    },
+
+    setExportQuality(exportQuality) {
+      set({ exportQuality });
+      persistPrefs();
+    },
+
+    setExportScale(exportScale) {
+      set({ exportScale });
+      persistPrefs();
+    },
+
+    setExportRangeEnabled(exportRangeEnabled) {
+      const dur = get().duration;
+      set({
+        exportRangeEnabled,
+        exportRangeStart: clamp(get().exportRangeStart, 0, Math.max(0, dur - 0.1)),
+        exportRangeEnd: clamp(get().exportRangeEnd || dur, 0.1, dur)
+      });
+    },
+
+    setExportRange(start, end) {
+      const dur = get().duration;
+      const s = clamp(Number.isFinite(start) ? start : 0, 0, Math.max(0, dur - 0.1));
+      const e = clamp(Number.isFinite(end) ? end : dur, Math.min(dur, s + 0.1), dur);
+      set({ exportRangeStart: Number(s.toFixed(2)), exportRangeEnd: Number(e.toFixed(2)) });
     },
 
     toggleExportMore() {
@@ -796,6 +917,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         if (result) {
           set({ lastExport: result });
           get().showToast(t.exportSaved(result.relativePath));
+          void get().refreshExportHistory();
         } else {
           get().showToast(t.exportCanceled);
         }
@@ -814,11 +936,34 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     async revealLastExport() {
       const last = get().lastExport;
       if (!last) return;
+      await get().revealExportPath(last.outputPath);
+    },
+
+    async revealExportPath(outputPath) {
       try {
-        await studioEngine.bridge.revealInExplorer(last.outputPath);
+        await studioEngine.bridge.revealInExplorer(outputPath);
       } catch (err) {
         get().showToast(err instanceof Error ? err.message : String(err), true);
       }
+    },
+
+    async deleteExportItem(name) {
+      try {
+        await studioEngine.bridge.deleteExport(name);
+        const last = get().lastExport;
+        if (last && last.relativePath.endsWith(`/${name}`)) {
+          set({ lastExport: null });
+        }
+        await get().refreshExportHistory();
+        get().showToast(I18N[get().lang].deleteExportOk(name));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    async refreshExportHistory() {
+      const exportHistory = await studioEngine.bridge.listExports().catch(() => get().exportHistory);
+      set({ exportHistory });
     }
   };
 });

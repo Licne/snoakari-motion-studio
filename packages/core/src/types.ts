@@ -8,6 +8,16 @@ export type PreviewQuality = 'auto' | 'half' | 'full';
 
 export type WebmCodec = 'vp8' | 'vp9';
 
+export type Mp4Codec = 'avc' | 'hevc';
+
+export type ExportVideoContainer = 'mp4' | 'webm' | 'prores-mov';
+
+export type ExportFps = 24 | 25 | 30 | 60;
+
+export type ExportQualityPreset = 'medium' | 'high' | 'very-high';
+
+export type ExportScale = 0.5 | 1 | 2;
+
 export type AssetKind = 'image' | 'audio' | 'font' | 'video';
 
 export type SchemaFieldType =
@@ -262,7 +272,12 @@ export interface GlobalPrefs {
   previewQuality?: PreviewQuality;
   sfxEnabled?: boolean;
   sfxVolume?: number;
+  exportContainer?: ExportVideoContainer;
+  mp4Codec?: Mp4Codec;
   codec?: WebmCodec;
+  exportFps?: ExportFps;
+  exportQuality?: ExportQualityPreset;
+  exportScale?: ExportScale;
   exportMoreOpen?: boolean;
   lastSceneId?: string | null;
 }
@@ -286,12 +301,32 @@ export interface WorkspaceStatePayload {
   memory: Record<string, SceneMemory>;
 }
 
-export type ExportFormat = 'webm' | 'png-sequence' | 'wav';
+export type ExportFormat = 'mp4' | 'webm' | 'prores-mov' | 'png-sequence' | 'wav';
+
+export interface ServerCapabilities {
+  ffmpegAvailable: boolean;
+  ffmpegVersion?: string;
+  proresSupported: boolean;
+}
+
+export interface ExportFileItem {
+  name: string;
+  relativePath: string;
+  outputPath: string;
+  isDirectory: boolean;
+  bytes: number;
+  frameCount?: number;
+  mtimeMs: number;
+}
 
 export interface ExportStartRequest {
   sceneId: string;
   format: ExportFormat;
   fileName: string;
+  width?: number;
+  height?: number;
+  fps?: number;
+  hasAudio?: boolean;
 }
 
 export interface ExportJobStartResult {
@@ -341,7 +376,11 @@ export interface StudioBridge {
   startExportJob(req: ExportStartRequest): Promise<ExportJobStartResult>;
   writeExportChunk(jobId: string, data: Uint8Array, offset?: number): Promise<void>;
   writeExportFrame(jobId: string, frameIndex: number, pngBytes: Uint8Array): Promise<void>;
+  uploadExportAudioWav(jobId: string, wavBytes: Uint8Array): Promise<void>;
   finalizeExportJob(jobId: string): Promise<ExportFinalizeResult>;
   abortExportJob(jobId: string): Promise<void>;
+  getCapabilities(): Promise<ServerCapabilities>;
+  listExports(): Promise<ExportFileItem[]>;
+  deleteExport(name: string): Promise<void>;
   revealInExplorer(targetPath: string): Promise<void>;
 }

@@ -111,8 +111,8 @@ export class SceneHost {
       await Promise.all(imagePromises);
     }
 
-    // Prepare + compile shaders/buffers on frame 0
-    await this.renderFrameAsync({ ...opts, t: 0 });
+    // Prepare + compile shaders/buffers on the first exported frame
+    await this.renderFrameAsync(opts);
   }
 
   async renderFrameAsync(opts: RenderFrameOptions): Promise<void> {

@@ -12,7 +12,7 @@
   - **Dirty-Flag 按需渲染**：暂停态 0 帧空转，大幅降低闲置 CPU/GPU 占用；播放期间时间轴采用瞬态订阅，React 组件 0 重渲染。
   - **GPU Alpha 通道拆分 + 硬件编码优先**：彻底消除旧版透明导出每帧 `getImageData` CPU 像素循环瓶颈。
   - **首尾精确对齐与预热**：导出前自动等待图片/字体与 `prepareFrame(0)` 就绪；音频统一从 `t = 0` 精确对齐采样数并配合 `mediabunny` 规范封装。
-  - **直接流式落盘 + 可取消**：WebM、WAV、60fps PNG 序列目录直接流式写入 `workspace/exports/`，不再通过浏览器 Blob 拼接下载，长视频不爆内存，导出完成可一键在资源管理器中定位高亮。
+  - **全格式流式直接落盘 + 切后台不降频**：支持 **MP4（H.264 / H.265 + AAC）**、**WebM（VP8 / VP9 含 GPU Alpha 透明）**、**PNG 序列目录**、**独立 WAV**，并在检测到本机 FFmpeg（或 `FFMPEG_PATH`）时自动解锁 **ProRes 4444 (`.mov` 无损透明)** 流式管道；支持 24/25/30/60 FPS、草稿/高画质/母带档位、0.5x/1x/2x 导出倍率、入出点区间裁剪、`MessageChannel`/Worker 防后台标签页降频、一键取消与最近导出列表管理。
 - **场景工程化与向后兼容**：
   - 支持在 `workspace/scenes/<id>/` 编写多文件 TypeScript / `.glsl` 模块，享受**原地 HMR 热更新**（保留当前播放时间 `t` 与参数原地重绘）。
   - **100% 兼容旧版单文件 `scene.js`**（`window.CanvasMotionStudio.register(...)`）。

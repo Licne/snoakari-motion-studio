@@ -5,16 +5,24 @@ import {
   LiveAudioPlayer,
   SceneHost,
   clamp,
+  exportMp4ToDisk,
   exportPngSequenceToDisk,
+  exportProResMovToDisk,
   exportWavToDisk,
   exportWebmToDisk,
   type AssetRecord,
   type ExportFinalizeResult,
+  type ExportFormat,
+  type ExportFps,
   type ExportProgress,
+  type ExportQualityPreset,
+  type ExportScale,
+  type Mp4Codec,
   type SceneEntryInfo,
   type SceneParams,
   type SceneSpec,
-  type StudioBridge
+  type StudioBridge,
+  type WebmCodec
 } from '@snoakari/core';
 import { BG_EXPORT_FILLS } from '../i18n/index.js';
 import { HttpStudioBridge } from '../bridge/httpBridge.js';
@@ -32,6 +40,17 @@ export interface TimelineSnapshot {
 type TimelineListener = (snap: TimelineSnapshot) => void;
 type PlayingChangeListener = (playing: boolean) => void;
 
+export interface ExportSettingsSnapshot {
+  mp4Codec: Mp4Codec;
+  webmCodec: WebmCodec;
+  fps: ExportFps;
+  quality: ExportQualityPreset;
+  scale: ExportScale;
+  rangeEnabled: boolean;
+  rangeStart: number;
+  rangeEnd: number;
+}
+
 export interface EngineStateAccessor {
   getDuration: () => number;
   getLoop: () => boolean;
@@ -41,7 +60,7 @@ export interface EngineStateAccessor {
   getBgMode: () => 'checker' | 'dark' | 'light' | 'green' | 'blue';
   getObsMode: () => boolean;
   getAudioSettings: () => { enabled: boolean; volume: number };
-  getCodec: () => 'vp8' | 'vp9';
+  getExportSettings: () => ExportSettingsSnapshot;
 }
 
 /**
@@ -192,7 +211,8 @@ export class StudioEngineController {
 
   getActiveRenderScale(): number {
     if (!this.accessor) return 1;
-    if (this.isExporting || this.accessor.getObsMode()) return 1;
+    if (this.isExporting) return this.accessor.getExportSettings().scale || 1;
+    if (this.accessor.getObsMode()) return 1;
     const quality = this.accessor.getPreviewQuality();
     if (quality === 'full') return 1;
     if (quality === 'half') return 0.5;
@@ -396,7 +416,7 @@ export class StudioEngineController {
   }
 
   async runExport(
-    format: 'webm' | 'png-sequence' | 'wav',
+    format: ExportFormat,
     onProgress: (p: ExportProgress) => void
   ): Promise<ExportFinalizeResult | null> {
     const scene = this.host.getActiveScene();
@@ -414,23 +434,28 @@ export class StudioEngineController {
     const params = { ...this.accessor.getParams() };
     const { width, height } = this.accessor.getLogicalSize();
     const { enabled: includeAudio, volume } = this.accessor.getAudioSettings();
-    const codec = this.accessor.getCodec();
-    const modeSuffix = mode === 'checker' ? 'alpha' : mode;
+    const exp = this.accessor.getExportSettings();
+    const startTimeSec = exp.rangeEnabled ? exp.rangeStart : 0;
+    const endTimeSec = exp.rangeEnabled ? exp.rangeEnd : duration;
     const audioDataSources = this.collectAudioDataSources(scene, params);
 
-    this.exportBgFill = BG_EXPORT_FILLS[mode] ?? null;
+    // MP4 has no alpha channel; use solid black when checker backdrop is selected
+    const effectiveBgFill = format === 'mp4' ? BG_EXPORT_FILLS[mode] ?? '#000000' : BG_EXPORT_FILLS[mode] ?? null;
+    const modeSuffix = format === 'mp4' ? (mode === 'checker' ? 'black' : mode) : mode === 'checker' ? 'alpha' : mode;
+
+    this.exportBgFill = effectiveBgFill;
     this.syncCanvasBackingSize();
 
     const canvas = this.canvas;
     const ctx = this.ctx;
 
-    const warmup = async () => {
+    const warmup = async (startSec: number) => {
       await this.host.warmupForExport({
         canvas,
         ctx,
         logicalWidth: width,
         logicalHeight: height,
-        t: 0,
+        t: startSec,
         duration,
         params,
         exportBgFill: this.exportBgFill
@@ -453,17 +478,66 @@ export class StudioEngineController {
     };
 
     try {
+      if (format === 'mp4') {
+        return await exportMp4ToDisk({
+          bridge: this.bridge,
+          canvas,
+          scene,
+          duration,
+          startTimeSec,
+          endTimeSec,
+          fps: exp.fps,
+          quality: exp.quality,
+          params,
+          modeSuffix,
+          preferredCodec: exp.mp4Codec,
+          includeAudio,
+          volume,
+          audioDataSources,
+          media: this.media,
+          warmup,
+          renderAtTime,
+          onProgress,
+          signal: ac.signal
+        });
+      }
+
       if (format === 'webm') {
         return await exportWebmToDisk({
           bridge: this.bridge,
           canvas,
           scene,
           duration,
-          fps: 60,
+          startTimeSec,
+          endTimeSec,
+          fps: exp.fps,
+          quality: exp.quality,
           params,
           hasAlpha: mode === 'checker',
           modeSuffix,
-          preferredCodec: codec,
+          preferredCodec: exp.webmCodec,
+          includeAudio,
+          volume,
+          audioDataSources,
+          media: this.media,
+          warmup,
+          renderAtTime,
+          onProgress,
+          signal: ac.signal
+        });
+      }
+
+      if (format === 'prores-mov') {
+        return await exportProResMovToDisk({
+          bridge: this.bridge,
+          canvas,
+          scene,
+          duration,
+          startTimeSec,
+          endTimeSec,
+          fps: exp.fps,
+          params,
+          modeSuffix,
           includeAudio,
           volume,
           audioDataSources,
@@ -481,7 +555,9 @@ export class StudioEngineController {
           canvas,
           scene,
           duration,
-          fps: 60,
+          startTimeSec,
+          endTimeSec,
+          fps: exp.fps,
           modeSuffix,
           warmup,
           renderAtTime,
@@ -494,6 +570,8 @@ export class StudioEngineController {
         bridge: this.bridge,
         scene,
         duration,
+        startTimeSec,
+        endTimeSec,
         params,
         volume,
         audioDataSources,

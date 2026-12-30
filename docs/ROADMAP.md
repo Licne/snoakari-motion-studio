@@ -14,6 +14,16 @@
 
 ---
 
+## V1.1.0（视频导出引擎升级）
+
+- [x] **MP4 直出（H.264 / H.265 + AAC/Opus）**：基于 `mediabunny` `Mp4OutputFormat` + 硬件加速 WebCodecs + `StreamTarget` 零内存堆积流式落盘
+- [x] **完整导出参数控制**：帧率（24 / 25 / 30 / 60 fps）、画质档位（草稿 / 高画质 / 母带）、导出倍率（0.5x / 1x / 2x）与入/出点区间裁剪导出
+- [x] **防后台降频**：采用 `MessageChannel` + Web Worker 定时让出替代 `setTimeout(0)`，切后台标签页导出依然满速
+- [x] **可选本机 FFmpeg ProRes 4444 管道**：自动探测本机 `ffmpeg` / `FFMPEG_PATH`，解锁 10-bit 无损透明 `.mov` 流式导出
+- [x] **导出历史与用户素材 Git 隔离**：新增最近导出列表（定位/删除），`.gitignore` 严格排除所有用户自定义场景、素材、预设与导出产物
+
+---
+
 ## V2 规划与锁定技术方向（按优先级推进）
 
 ### V2.1 · 视频组件与舞台底片（Video Input & Reference Backdrop）

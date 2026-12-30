@@ -1,10 +1,26 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { assertInsideDir, sanitizeFileName, type WorkspacePaths } from './paths.js';
 
-export type ExportFormat = 'webm' | 'png-sequence' | 'wav';
+export type ExportFormat = 'mp4' | 'webm' | 'prores-mov' | 'png-sequence' | 'wav';
+
+export interface ServerCapabilities {
+  ffmpegAvailable: boolean;
+  ffmpegVersion?: string;
+  proresSupported: boolean;
+}
+
+export interface ExportFileItem {
+  name: string;
+  relativePath: string;
+  outputPath: string;
+  isDirectory: boolean;
+  bytes: number;
+  frameCount?: number;
+  mtimeMs: number;
+}
 
 interface ActiveExportJob {
   jobId: string;
@@ -16,21 +32,72 @@ interface ActiveExportJob {
   bytes: number;
   frameCount: number;
   writeChain: Promise<void>;
+  // FFmpeg ProRes 4444 streaming fields
+  fps?: number;
+  hasAudio?: boolean;
+  tempAudioPath?: string;
+  ffmpegProc?: ChildProcess | null;
+  ffmpegDone?: Promise<void> | null;
+  ffmpegStderr?: string;
+}
+
+function resolveFfmpegBin(): string {
+  return process.env.FFMPEG_PATH?.trim() || 'ffmpeg';
+}
+
+export function probeFfmpegCapabilities(): ServerCapabilities {
+  const bin = resolveFfmpegBin();
+  try {
+    const out = execFileSync(bin, ['-version'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 3000,
+      encoding: 'utf8'
+    });
+    const firstLine = (out || '').split(/\r?\n/)[0]?.trim() || 'ffmpeg';
+    return {
+      ffmpegAvailable: true,
+      ffmpegVersion: firstLine,
+      proresSupported: true
+    };
+  } catch {
+    return {
+      ffmpegAvailable: false,
+      proresSupported: false
+    };
+  }
 }
 
 export class ExportJobManager {
   private paths: WorkspacePaths;
   private jobs = new Map<string, ActiveExportJob>();
+  private capabilities: ServerCapabilities;
 
   constructor(paths: WorkspacePaths) {
     this.paths = paths;
+    this.capabilities = probeFfmpegCapabilities();
   }
 
-  async startJob(req: { sceneId: string; format: ExportFormat; fileName: string }): Promise<{
+  getCapabilities(): ServerCapabilities {
+    return this.capabilities;
+  }
+
+  async startJob(req: {
+    sceneId: string;
+    format: ExportFormat;
+    fileName: string;
+    width?: number;
+    height?: number;
+    fps?: number;
+    hasAudio?: boolean;
+  }): Promise<{
     jobId: string;
     outputPath: string;
     relativePath: string;
   }> {
+    if (req.format === 'prores-mov' && !this.capabilities.ffmpegAvailable) {
+      throw new Error('FFmpeg is not installed or not found on PATH (set FFMPEG_PATH to enable ProRes 4444 export).');
+    }
+
     fs.mkdirSync(this.paths.exports, { recursive: true });
     const jobId = `exp_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
     const safeName = sanitizeFileName(req.fileName, `${req.sceneId}_${Date.now()}`);
@@ -40,7 +107,7 @@ export class ExportJobManager {
     let fileHandle: fs.promises.FileHandle | null = null;
     if (req.format === 'png-sequence') {
       await fs.promises.mkdir(outputPath, { recursive: true });
-    } else {
+    } else if (req.format !== 'prores-mov') {
       fileHandle = await fs.promises.open(outputPath, 'w+');
     }
 
@@ -53,10 +120,74 @@ export class ExportJobManager {
       fileHandle,
       bytes: 0,
       frameCount: 0,
-      writeChain: Promise.resolve()
+      writeChain: Promise.resolve(),
+      fps: req.fps || 60,
+      hasAudio: Boolean(req.hasAudio),
+      ffmpegProc: null,
+      ffmpegDone: null,
+      ffmpegStderr: ''
     });
 
     return { jobId, outputPath, relativePath };
+  }
+
+  async uploadAudioWav(jobId: string, wavBuffer: Buffer): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job || job.format !== 'prores-mov') {
+      throw new Error(`ProRes export job not found: ${jobId}`);
+    }
+    const tmpAudio = assertInsideDir(this.paths.exports, path.join(this.paths.exports, `.tmp_${jobId}.wav`));
+    await fs.promises.writeFile(tmpAudio, wavBuffer);
+    job.tempAudioPath = tmpAudio;
+  }
+
+  private ensureProResFfmpegSpawned(job: ActiveExportJob): ChildProcess {
+    if (job.ffmpegProc) return job.ffmpegProc;
+    const bin = resolveFfmpegBin();
+    const args: string[] = [
+      '-y',
+      '-f',
+      'image2pipe',
+      '-vcodec',
+      'png',
+      '-framerate',
+      String(job.fps || 60),
+      '-i',
+      'pipe:0'
+    ];
+    if (job.tempAudioPath && fs.existsSync(job.tempAudioPath)) {
+      args.push('-i', job.tempAudioPath);
+    }
+    args.push(
+      '-c:v',
+      'prores_ks',
+      '-profile:v',
+      '4444',
+      '-pix_fmt',
+      'yuva444p10le',
+      '-vendor',
+      'apl0'
+    );
+    if (job.tempAudioPath && fs.existsSync(job.tempAudioPath)) {
+      args.push('-c:a', 'pcm_s16le', '-shortest');
+    }
+    args.push('-movflags', '+faststart', job.outputPath);
+
+    const proc = spawn(bin, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    job.ffmpegProc = proc;
+    job.ffmpegStderr = '';
+    proc.stderr?.on('data', chunk => {
+      job.ffmpegStderr = ((job.ffmpegStderr || '') + chunk.toString('utf8')).slice(-4000);
+    });
+
+    job.ffmpegDone = new Promise<void>((resolve, reject) => {
+      proc.on('error', err => reject(err));
+      proc.on('close', code => {
+        if (code === 0) resolve();
+        else reject(new Error(`FFmpeg exited with code ${code}: ${(job.ffmpegStderr || '').slice(-400)}`));
+      });
+    });
+    return proc;
   }
 
   async writeChunk(jobId: string, data: Buffer, offset?: number): Promise<void> {
@@ -78,8 +209,43 @@ export class ExportJobManager {
 
   async writeFrame(jobId: string, frameIndex: number, pngBuffer: Buffer): Promise<void> {
     const job = this.jobs.get(jobId);
-    if (!job || job.format !== 'png-sequence') {
-      throw new Error(`PNG sequence job not found: ${jobId}`);
+    if (!job) {
+      throw new Error(`Export job not found: ${jobId}`);
+    }
+
+    if (job.format === 'prores-mov') {
+      job.writeChain = job.writeChain.then(async () => {
+        const proc = this.ensureProResFfmpegSpawned(job);
+        if (!proc.stdin || proc.stdin.destroyed) {
+          throw new Error('FFmpeg stdin pipe closed unexpectedly');
+        }
+        const ok = proc.stdin.write(pngBuffer);
+        if (!ok) {
+          await new Promise<void>((resolve, reject) => {
+            const onDrain = () => {
+              cleanup();
+              resolve();
+            };
+            const onErr = (err: Error) => {
+              cleanup();
+              reject(err);
+            };
+            const cleanup = () => {
+              proc.stdin?.off('drain', onDrain);
+              proc.stdin?.off('error', onErr);
+            };
+            proc.stdin?.once('drain', onDrain);
+            proc.stdin?.once('error', onErr);
+          });
+        }
+        job.frameCount += 1;
+      });
+      await job.writeChain;
+      return;
+    }
+
+    if (job.format !== 'png-sequence') {
+      throw new Error(`Job ${jobId} does not accept PNG frames`);
     }
 
     const name = `frame_${String(Math.max(0, Math.floor(frameIndex))).padStart(5, '0')}.png`;
@@ -100,7 +266,23 @@ export class ExportJobManager {
     if (!job) throw new Error(`Export job not found: ${jobId}`);
 
     await job.writeChain;
-    if (job.fileHandle) {
+
+    if (job.format === 'prores-mov') {
+      try {
+        if (job.ffmpegProc?.stdin && !job.ffmpegProc.stdin.destroyed) {
+          job.ffmpegProc.stdin.end();
+        }
+        if (job.ffmpegDone) {
+          await job.ffmpegDone;
+        }
+      } finally {
+        if (job.tempAudioPath && fs.existsSync(job.tempAudioPath)) {
+          await fs.promises.unlink(job.tempAudioPath).catch(() => {});
+        }
+      }
+      const stat = await fs.promises.stat(job.outputPath).catch(() => null);
+      if (stat) job.bytes = stat.size;
+    } else if (job.fileHandle) {
       await job.fileHandle.sync().catch(() => {});
       await job.fileHandle.close();
       job.fileHandle = null;
@@ -123,6 +305,16 @@ export class ExportJobManager {
     if (!job) return;
     this.jobs.delete(jobId);
 
+    if (job.ffmpegProc) {
+      try {
+        job.ffmpegProc.stdin?.destroy();
+        job.ffmpegProc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      job.ffmpegProc = null;
+    }
+
     try {
       await job.writeChain;
     } catch {
@@ -136,6 +328,10 @@ export class ExportJobManager {
         // ignore
       }
       job.fileHandle = null;
+    }
+
+    if (job.tempAudioPath && fs.existsSync(job.tempAudioPath)) {
+      await fs.promises.unlink(job.tempAudioPath).catch(() => {});
     }
 
     try {
@@ -154,6 +350,67 @@ export class ExportJobManager {
     for (const id of ids) {
       await this.abortJob(id);
     }
+  }
+
+  listExports(): ExportFileItem[] {
+    if (!fs.existsSync(this.paths.exports)) return [];
+    const activeOutputs = new Set(Array.from(this.jobs.values()).map(j => path.resolve(j.outputPath)));
+    const entries = fs.readdirSync(this.paths.exports, { withFileTypes: true });
+    const items: ExportFileItem[] = [];
+
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(this.paths.exports, entry.name);
+      if (activeOutputs.has(path.resolve(full))) continue;
+
+      try {
+        const st = fs.statSync(full);
+        const rel = path.relative(this.paths.root, full).replace(/\\/g, '/');
+        if (entry.isDirectory()) {
+          const files = fs.readdirSync(full).filter(f => f.toLowerCase().endsWith('.png'));
+          let totalBytes = 0;
+          for (const f of files) {
+            try {
+              totalBytes += fs.statSync(path.join(full, f)).size;
+            } catch {
+              // ignore
+            }
+          }
+          items.push({
+            name: entry.name,
+            relativePath: rel,
+            outputPath: full,
+            isDirectory: true,
+            bytes: totalBytes,
+            frameCount: files.length,
+            mtimeMs: st.mtimeMs
+          });
+        } else if (entry.isFile()) {
+          items.push({
+            name: entry.name,
+            relativePath: rel,
+            outputPath: full,
+            isDirectory: false,
+            bytes: st.size,
+            mtimeMs: st.mtimeMs
+          });
+        }
+      } catch {
+        // ignore transient errors
+      }
+    }
+
+    return items.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 30);
+  }
+
+  async deleteExport(name: string): Promise<void> {
+    const baseName = path.basename(name);
+    if (!baseName || baseName.startsWith('.')) {
+      throw new Error('Invalid export name');
+    }
+    const target = assertInsideDir(this.paths.exports, path.join(this.paths.exports, baseName));
+    if (!fs.existsSync(target)) return;
+    await fs.promises.rm(target, { recursive: true, force: true });
   }
 }
 

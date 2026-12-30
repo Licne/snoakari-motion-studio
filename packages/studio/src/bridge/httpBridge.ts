@@ -1,6 +1,7 @@
 import type {
   AssetKind,
   AssetRecord,
+  ExportFileItem,
   ExportFinalizeResult,
   ExportJobStartResult,
   ExportStartRequest,
@@ -8,6 +9,7 @@ import type {
   PresetEntry,
   SceneEntryInfo,
   SceneMemory,
+  ServerCapabilities,
   StudioBridge,
   WorkspaceStatePayload
 } from '@snoakari/core';
@@ -183,6 +185,17 @@ export class HttpStudioBridge implements StudioBridge {
     );
   }
 
+  async uploadExportAudioWav(jobId: string, wavBytes: Uint8Array): Promise<void> {
+    const body = wavBytes.buffer.slice(wavBytes.byteOffset, wavBytes.byteOffset + wavBytes.byteLength) as ArrayBuffer;
+    await checkJson(
+      await fetch(`${this.apiBase}/exports/${encodeURIComponent(jobId)}/audio`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'audio/wav' },
+        body
+      })
+    );
+  }
+
   async finalizeExportJob(jobId: string): Promise<ExportFinalizeResult> {
     return await checkJson<ExportFinalizeResult>(
       await fetch(`${this.apiBase}/exports/${encodeURIComponent(jobId)}/finalize`, {
@@ -193,6 +206,21 @@ export class HttpStudioBridge implements StudioBridge {
 
   async abortExportJob(jobId: string): Promise<void> {
     await fetch(`${this.apiBase}/exports/${encodeURIComponent(jobId)}`, { method: 'DELETE' }).catch(() => {});
+  }
+
+  async getCapabilities(): Promise<ServerCapabilities> {
+    return await checkJson<ServerCapabilities>(await fetch(`${this.apiBase}/capabilities`, { cache: 'no-store' }));
+  }
+
+  async listExports(): Promise<ExportFileItem[]> {
+    const data = await checkJson<{ exports: ExportFileItem[] }>(
+      await fetch(`${this.apiBase}/exports`, { cache: 'no-store' })
+    );
+    return data.exports || [];
+  }
+
+  async deleteExport(name: string): Promise<void> {
+    await checkJson(await fetch(`${this.apiBase}/exports/file/${encodeURIComponent(name)}`, { method: 'DELETE' }));
   }
 
   async revealInExplorer(targetPath: string): Promise<void> {

@@ -26,7 +26,7 @@
 - **版本与提交（SemVer + Conventional Commits）**：
   - `docs:` / `chore:` / `ci:` 不升版本号；
   - 运行时 Bug 修复升 Patch（`1.0.x`）；向下兼容新功能升 Minor（`1.x.0`）；破坏 `SceneSpec` 契约升 Major（`x.0.0`）。
-- **禁止提交产物**：`node_modules/`、`dist/`、`workspace/exports/`、本地上传素材与个人 `state.json` 已在 `.gitignore` 排除，切勿强制提交。
+- **禁止提交用户私人素材与产物**：`workspace/scenes/*`（除内置示例 `demo-snoakari/` 外）、`workspace/assets/*`、`workspace/presets/*`、`workspace/exports/*` 与 `workspace/state.json` 均已由 `.gitignore` 严格隔离，**绝不要**使用 `git add -f` 将用户的私人场景、图片、音频或导出成品提交到 Git 仓库。
 
 ## 3. 交付前必跑校验
 

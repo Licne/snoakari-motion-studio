@@ -1,24 +1,36 @@
 import {
   AudioBufferSource,
+  BufferTarget,
   CanvasSource,
   EncodedPacket,
   EncodedVideoPacketSource,
+  Mp4OutputFormat,
   Output,
+  QUALITY_HIGH,
+  QUALITY_MEDIUM,
+  QUALITY_VERY_HIGH,
   StreamTarget,
   WavOutputFormat,
   WebMOutputFormat,
+  canEncodeAudio,
+  type Quality,
   type StreamTargetChunk
 } from 'mediabunny';
 import type {
   ExportFinalizeResult,
+  ExportFps,
   ExportProgress,
+  ExportQualityPreset,
+  Mp4Codec,
   SceneParams,
   SceneSpec,
   StudioBridge,
   WebmCodec
 } from '../types.js';
 import type { AssetMediaManager } from '../lib/audio.js';
+import { clamp } from '../lib/math.js';
 import { GpuAlphaSplitter } from './alphaSplitter.js';
+import { UnthrottledYielder } from './yield.js';
 
 export class ExportAbortedError extends Error {
   constructor() {
@@ -30,6 +42,8 @@ export class ExportAbortedError extends Error {
 export interface OfflineAudioRenderOptions {
   scene: SceneSpec;
   duration: number;
+  startTimeSec?: number;
+  endTimeSec?: number;
   params: SceneParams;
   volume: number;
   audioDataSources: string[];
@@ -38,34 +52,73 @@ export interface OfflineAudioRenderOptions {
 }
 
 /**
- * Renders exact-duration audio starting at t = 0 (fixes legacy 0.01s offset truncation)
- * and applies a tiny 1.5ms tail fade-out ramp to avoid abrupt clicks at end of clip.
+ * Renders exact-duration audio starting at t = 0 (or an exact [startTimeSec, endTimeSec] clip window)
+ * with tiny 2ms boundary ramps to prevent clicks/pops without shifting timeline alignment.
  */
 export async function renderAudioOffline(opts: OfflineAudioRenderOptions): Promise<AudioBuffer> {
-  const { scene, duration, params, volume, audioDataSources, media, sampleRate = 48000 } = opts;
-  const totalSamples = Math.max(1, Math.round(sampleRate * duration));
+  const {
+    scene,
+    duration,
+    startTimeSec = 0,
+    endTimeSec = duration,
+    params,
+    volume,
+    audioDataSources,
+    media,
+    sampleRate = 48000
+  } = opts;
+
+  const rangeStart = clamp(startTimeSec, 0, Math.max(0, duration));
+  const rangeEnd = clamp(endTimeSec, rangeStart, duration);
+  const clipDuration = Math.max(0.05, rangeEnd - rangeStart);
+
+  // When rendering a sub-range starting after 0, render from 0..rangeEnd so envelopes/reverbs stay faithful,
+  // then slice out the exact [rangeStart, rangeEnd] sample window.
+  const renderDur = rangeStart > 0.0005 ? rangeEnd : clipDuration;
+  const totalSamples = Math.max(1, Math.round(sampleRate * renderDur));
   const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
   await media.predecodeAudioForContext(offline, audioDataSources);
 
   const master = offline.createGain();
   master.gain.setValueAtTime(volume, 0);
-  if (duration > 0.01) {
-    const fadeStart = Math.max(0, duration - 0.002);
+  if (renderDur > 0.01) {
+    const fadeStart = Math.max(0, renderDur - 0.002);
     master.gain.setValueAtTime(volume, fadeStart);
-    master.gain.linearRampToValueAtTime(0, duration);
+    master.gain.linearRampToValueAtTime(0, renderDur);
   }
   master.connect(offline.destination);
 
   if (typeof scene.scheduleAudio === 'function') {
     scene.scheduleAudio(offline, master, 0, duration, { ...params }, media.createSfxLib());
   }
-  return offline.startRendering();
+
+  const fullBuffer = await offline.startRendering();
+  if (rangeStart <= 0.0005) {
+    return fullBuffer;
+  }
+
+  const startSample = Math.min(fullBuffer.length - 1, Math.round(rangeStart * sampleRate));
+  const clipSamples = Math.max(1, Math.min(fullBuffer.length - startSample, Math.round(clipDuration * sampleRate)));
+  const sliced = new AudioBuffer({
+    length: clipSamples,
+    numberOfChannels: fullBuffer.numberOfChannels,
+    sampleRate
+  });
+
+  const fadeSamples = Math.min(Math.round(sampleRate * 0.002), Math.floor(clipSamples / 4));
+  for (let ch = 0; ch < fullBuffer.numberOfChannels; ch++) {
+    const src = fullBuffer.getChannelData(ch).subarray(startSample, startSample + clipSamples);
+    const dst = new Float32Array(src);
+    for (let i = 0; i < fadeSamples; i++) {
+      const k = i / fadeSamples;
+      dst[i] *= k;
+      dst[clipSamples - 1 - i] *= k;
+    }
+    sliced.copyToChannel(dst, ch);
+  }
+  return sliced;
 }
 
-/**
- * Feeds a long AudioBuffer into a Mediabunny AudioBufferSource in bounded 10-second chunks
- * so peak encoder memory stays flat regardless of video length.
- */
 async function feedAudioBufferChunked(
   source: AudioBufferSource,
   buffer: AudioBuffer,
@@ -90,6 +143,21 @@ async function feedAudioBufferChunked(
   }
 }
 
+async function encodeAudioBufferToWavBytes(buffer: AudioBuffer): Promise<Uint8Array> {
+  const target = new BufferTarget();
+  const output = new Output({
+    format: new WavOutputFormat(),
+    target
+  });
+  const source = new AudioBufferSource({ codec: 'pcm-s16' });
+  output.addAudioTrack(source);
+  await output.start();
+  await feedAudioBufferChunked(source, buffer);
+  source.close();
+  await output.finalize();
+  return new Uint8Array(target.buffer || new ArrayBuffer(0));
+}
+
 function createBridgeStreamTarget(bridge: StudioBridge, jobId: string, signal?: AbortSignal): StreamTarget {
   const writable = new WritableStream<StreamTargetChunk>({
     async write(chunk) {
@@ -110,7 +178,38 @@ function makeTimestampTag(): string {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
-async function resolveVideoCodecConfig(
+function resolveMediabunnyQuality(preset: ExportQualityPreset): Quality {
+  if (preset === 'medium') return QUALITY_MEDIUM;
+  if (preset === 'very-high') return QUALITY_VERY_HIGH;
+  return QUALITY_HIGH;
+}
+
+function computeBitrateForQuality(
+  width: number,
+  height: number,
+  fps: number,
+  preset: ExportQualityPreset
+): number {
+  const bppFactor = preset === 'medium' ? 5 : preset === 'very-high' ? 14 : 9;
+  const fpsFactor = clamp(fps / 60, 0.45, 1.2);
+  return Math.round(clamp(width * height * bppFactor * fpsFactor, 2_500_000, 48_000_000));
+}
+
+function resolveClipRange(duration: number, startTimeSec?: number, endTimeSec?: number): {
+  start: number;
+  end: number;
+  clipDuration: number;
+} {
+  const start = clamp(typeof startTimeSec === 'number' && Number.isFinite(startTimeSec) ? startTimeSec : 0, 0, Math.max(0, duration - 0.05));
+  const end = clamp(
+    typeof endTimeSec === 'number' && Number.isFinite(endTimeSec) ? endTimeSec : duration,
+    Math.min(duration, start + 0.05),
+    duration
+  );
+  return { start, end, clipDuration: Math.max(0.05, end - start) };
+}
+
+async function resolveWebmCodecConfig(
   preferredCodec: WebmCodec,
   width: number,
   height: number,
@@ -157,12 +256,235 @@ async function resolveVideoCodecConfig(
   return null;
 }
 
+async function resolveMp4CodecConfig(
+  preferredCodec: Mp4Codec,
+  width: number,
+  height: number,
+  fps: number,
+  bitrate: number
+): Promise<{
+  codecKey: 'avc' | 'hevc';
+  fullCodecString?: string;
+  hardwareAcceleration: HardwareAcceleration;
+} | null> {
+  const avcCandidates = [
+    { codecKey: 'avc' as const, fullCodecString: 'avc1.640033' }, // High Profile L5.1 (4K60)
+    { codecKey: 'avc' as const, fullCodecString: 'avc1.64002a' }, // High Profile L4.2 (1080p60)
+    { codecKey: 'avc' as const, fullCodecString: 'avc1.4d002a' }, // Main Profile L4.2
+    { codecKey: 'avc' as const, fullCodecString: 'avc1.42001f' }  // Baseline L3.1
+  ];
+  const hevcCandidates = [
+    { codecKey: 'hevc' as const, fullCodecString: 'hvc1.1.6.L153.B0' },
+    { codecKey: 'hevc' as const, fullCodecString: 'hev1.1.6.L153.B0' },
+    { codecKey: 'hevc' as const, fullCodecString: 'hvc1.1.6.L123.B0' }
+  ];
+
+  const ordered = preferredCodec === 'hevc' ? [...hevcCandidates, ...avcCandidates] : [...avcCandidates, ...hevcCandidates];
+  const hwModes: HardwareAcceleration[] = ['prefer-hardware', 'no-preference'];
+
+  for (const c of ordered) {
+    for (const hw of hwModes) {
+      try {
+        const support = await VideoEncoder.isConfigSupported({
+          codec: c.fullCodecString,
+          width,
+          height,
+          framerate: fps,
+          bitrate,
+          latencyMode: 'quality',
+          hardwareAcceleration: hw
+        });
+        if (support?.supported) {
+          return { ...c, hardwareAcceleration: hw };
+        }
+      } catch {
+        // try next fallback
+      }
+    }
+  }
+  return null;
+}
+
+export interface ExportMp4Options {
+  bridge: StudioBridge;
+  canvas: HTMLCanvasElement;
+  scene: SceneSpec;
+  duration: number;
+  startTimeSec?: number;
+  endTimeSec?: number;
+  fps?: ExportFps;
+  quality?: ExportQualityPreset;
+  params: SceneParams;
+  modeSuffix: string;
+  preferredCodec: Mp4Codec;
+  includeAudio: boolean;
+  volume: number;
+  audioDataSources: string[];
+  media: AssetMediaManager;
+  warmup: (startSec: number) => Promise<void>;
+  renderAtTime: (t: number) => Promise<void>;
+  onProgress?: (progress: ExportProgress) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * Streaming hardware-accelerated MP4 (H.264/H.265 + AAC/Opus) exporter via Mediabunny Mp4OutputFormat + StreamTarget.
+ */
+export async function exportMp4ToDisk(opts: ExportMp4Options): Promise<ExportFinalizeResult> {
+  const {
+    bridge,
+    canvas,
+    scene,
+    duration,
+    startTimeSec,
+    endTimeSec,
+    fps = 60,
+    quality = 'high',
+    params,
+    modeSuffix,
+    preferredCodec,
+    includeAudio,
+    volume,
+    audioDataSources,
+    media,
+    warmup,
+    renderAtTime,
+    onProgress,
+    signal
+  } = opts;
+
+  if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
+    throw new Error('WebCodecs API is required for MP4 export. Please use Chrome or Edge.');
+  }
+
+  const range = resolveClipRange(duration, startTimeSec, endTimeSec);
+  const totalFrames = Math.max(1, Math.round(range.clipDuration * fps));
+  const width = canvas.width;
+  const height = canvas.height;
+  const bitrate = computeBitrateForQuality(width, height, fps, quality);
+
+  onProgress?.({ phase: 'warmup', currentFrame: 0, totalFrames, fps: 0, etaSec: 0 });
+  await warmup(range.start);
+  throwIfAborted(signal);
+
+  const chosen = await resolveMp4CodecConfig(preferredCodec, width, height, fps, bitrate);
+  if (!chosen) {
+    throw new Error('No supported MP4 video codec (H.264/HEVC) found in WebCodecs.');
+  }
+
+  const fileName = `${scene.meta.id}_${modeSuffix}_${fps}fps_${makeTimestampTag()}.mp4`;
+  const job = await bridge.startExportJob({
+    sceneId: scene.meta.id,
+    format: 'mp4',
+    fileName
+  });
+
+  const target = createBridgeStreamTarget(bridge, job.jobId, signal);
+  const output = new Output({
+    format: new Mp4OutputFormat({ fastStart: false }),
+    target
+  });
+
+  let audioSource: AudioBufferSource | null = null;
+  const wantsAudio =
+    includeAudio &&
+    typeof scene.scheduleAudio === 'function' &&
+    volume > 0 &&
+    typeof AudioEncoder !== 'undefined';
+
+  if (wantsAudio) {
+    const aacOk = await canEncodeAudio('aac').catch(() => false);
+    const opusOk = aacOk ? false : await canEncodeAudio('opus').catch(() => false);
+    const audioCodec = aacOk ? 'aac' : opusOk ? 'opus' : null;
+    if (audioCodec) {
+      audioSource = new AudioBufferSource({
+        codec: audioCodec,
+        bitrate: 192_000
+      });
+      output.addAudioTrack(audioSource);
+    }
+  }
+
+  const yielder = new UnthrottledYielder();
+
+  try {
+    const videoSource = new CanvasSource(canvas, {
+      codec: chosen.codecKey,
+      fullCodecString: chosen.fullCodecString,
+      quality: resolveMediabunnyQuality(quality),
+      keyFrameInterval: 1,
+      latencyMode: 'quality',
+      hardwareAcceleration: chosen.hardwareAcceleration
+    });
+    output.addVideoTrack(videoSource, { frameRate: fps });
+    await output.start();
+
+    const startPerf = performance.now();
+    const frameDurSec = 1 / fps;
+
+    for (let i = 0; i < totalFrames; i++) {
+      throwIfAborted(signal);
+      const sceneTime = Math.min(range.end, range.start + i / fps);
+      const outTimestamp = i / fps;
+      await renderAtTime(sceneTime);
+      await videoSource.add(outTimestamp, frameDurSec, { keyFrame: i % fps === 0 });
+
+      if (i % 3 === 0 || i === totalFrames - 1) {
+        const elapsed = Math.max(0.001, (performance.now() - startPerf) / 1000);
+        const curFps = (i + 1) / elapsed;
+        const etaSec = Math.max(0, (totalFrames - (i + 1)) / Math.max(1, curFps));
+        onProgress?.({ phase: 'rendering', currentFrame: i + 1, totalFrames, fps: curFps, etaSec });
+        await yielder.yieldFrame();
+      }
+    }
+    videoSource.close();
+
+    if (audioSource) {
+      throwIfAborted(signal);
+      onProgress?.({ phase: 'audio', currentFrame: totalFrames, totalFrames, fps: 0, etaSec: 0 });
+      const renderedAudio = await renderAudioOffline({
+        scene,
+        duration,
+        startTimeSec: range.start,
+        endTimeSec: range.end,
+        params,
+        volume,
+        audioDataSources,
+        media
+      });
+      await feedAudioBufferChunked(audioSource, renderedAudio, signal);
+      audioSource.close();
+    }
+
+    onProgress?.({ phase: 'finalizing', currentFrame: totalFrames, totalFrames, fps: 0, etaSec: 0 });
+    await output.finalize();
+    return await bridge.finalizeExportJob(job.jobId);
+  } catch (err) {
+    try {
+      await output.cancel();
+    } catch {
+      // ignore
+    }
+    try {
+      await bridge.abortExportJob(job.jobId);
+    } catch {
+      // ignore
+    }
+    throw err;
+  } finally {
+    yielder.dispose();
+  }
+}
+
 export interface ExportWebmOptions {
   bridge: StudioBridge;
   canvas: HTMLCanvasElement;
   scene: SceneSpec;
   duration: number;
-  fps?: number;
+  startTimeSec?: number;
+  endTimeSec?: number;
+  fps?: ExportFps;
+  quality?: ExportQualityPreset;
   params: SceneParams;
   hasAlpha: boolean;
   modeSuffix: string;
@@ -171,14 +493,14 @@ export interface ExportWebmOptions {
   volume: number;
   audioDataSources: string[];
   media: AssetMediaManager;
-  warmup: () => Promise<void>;
+  warmup: (startSec: number) => Promise<void>;
   renderAtTime: (t: number) => Promise<void>;
   onProgress?: (progress: ExportProgress) => void;
   signal?: AbortSignal;
 }
 
 /**
- * Streaming, GPU-accelerated, frame-exact 60fps WebM exporter (both opaque and transparent alpha)
+ * Streaming, GPU-accelerated, frame-exact WebM exporter (both opaque and transparent alpha)
  * backed by Mediabunny WebMOutputFormat + StreamTarget direct-to-disk writes.
  */
 export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportFinalizeResult> {
@@ -187,7 +509,10 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
     canvas,
     scene,
     duration,
+    startTimeSec,
+    endTimeSec,
     fps = 60,
+    quality = 'high',
     params,
     hasAlpha,
     modeSuffix,
@@ -206,21 +531,22 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
     throw new Error('WebCodecs API (VideoEncoder / VideoFrame) is required for offline WebM export. Please use Chrome or Edge.');
   }
 
-  const totalFrames = Math.max(1, Math.round(duration * fps));
+  const range = resolveClipRange(duration, startTimeSec, endTimeSec);
+  const totalFrames = Math.max(1, Math.round(range.clipDuration * fps));
   const width = canvas.width;
   const height = canvas.height;
-  const bitrate = Math.min(24_000_000, Math.max(4_000_000, Math.round(width * height * 8)));
+  const bitrate = computeBitrateForQuality(width, height, fps, quality);
 
   onProgress?.({ phase: 'warmup', currentFrame: 0, totalFrames, fps: 0, etaSec: 0 });
-  await warmup();
+  await warmup(range.start);
   throwIfAborted(signal);
 
-  const chosen = await resolveVideoCodecConfig(preferredCodec, width, height, fps, bitrate);
+  const chosen = await resolveWebmCodecConfig(preferredCodec, width, height, fps, bitrate);
   if (!chosen) {
     throw new Error('No supported WebM video codec (VP8/VP9) available in WebCodecs.');
   }
 
-  const fileName = `${scene.meta.id}_${modeSuffix}_${makeTimestampTag()}.webm`;
+  const fileName = `${scene.meta.id}_${modeSuffix}_${fps}fps_${makeTimestampTag()}.webm`;
   const job = await bridge.startExportJob({
     sceneId: scene.meta.id,
     format: 'webm',
@@ -251,6 +577,7 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
   let splitter: GpuAlphaSplitter | null = null;
   let rgbEncoder: VideoEncoder | null = null;
   let alphaEncoder: VideoEncoder | null = null;
+  const yielder = new UnthrottledYielder();
 
   try {
     const startPerf = performance.now();
@@ -258,7 +585,6 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
     const frameDurUs = Math.round(1e6 / fps);
 
     if (hasAlpha) {
-      // Transparent WebM path: GPU RGB/Alpha split + dual WebCodecs encoders + Mediabunny EncodedVideoPacketSource
       const videoSource = new EncodedVideoPacketSource(chosen.codecKey);
       output.addVideoTrack(videoSource, {
         frameRate: fps,
@@ -332,8 +658,8 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
         throwIfAborted(signal);
         if (encoderError) throw encoderError;
 
-        const tSec = i / fps;
-        await renderAtTime(tSec);
+        const sceneTime = Math.min(range.end, range.start + i / fps);
+        await renderAtTime(sceneTime);
 
         const tsUs = Math.round((i * 1e6) / fps);
         const isKey = i % fps === 0;
@@ -347,21 +673,15 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
 
         while (rgbEncoder.encodeQueueSize > 6 || alphaEncoder.encodeQueueSize > 6) {
           throwIfAborted(signal);
-          await new Promise(resolve => setTimeout(resolve, 2));
+          await yielder.waitMs(2);
         }
 
         if (i % 3 === 0 || i === totalFrames - 1) {
           const elapsed = Math.max(0.001, (performance.now() - startPerf) / 1000);
           const curFps = (i + 1) / elapsed;
           const etaSec = Math.max(0, (totalFrames - (i + 1)) / Math.max(1, curFps));
-          onProgress?.({
-            phase: 'rendering',
-            currentFrame: i + 1,
-            totalFrames,
-            fps: curFps,
-            etaSec
-          });
-          await new Promise(resolve => setTimeout(resolve, 0));
+          onProgress?.({ phase: 'rendering', currentFrame: i + 1, totalFrames, fps: curFps, etaSec });
+          await yielder.yieldFrame();
         }
       }
 
@@ -372,10 +692,9 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
       await muxChain;
       videoSource.close();
     } else {
-      // Opaque WebM path: direct Mediabunny CanvasSource + hardware WebCodecs
       const videoSource = new CanvasSource(canvas, {
         codec: chosen.codecKey,
-        bitrate,
+        quality: resolveMediabunnyQuality(quality),
         keyFrameInterval: 1,
         latencyMode: 'quality',
         hardwareAcceleration: chosen.hardwareAcceleration
@@ -385,22 +704,16 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
 
       for (let i = 0; i < totalFrames; i++) {
         throwIfAborted(signal);
-        const tSec = i / fps;
-        await renderAtTime(tSec);
-        await videoSource.add(tSec, frameDurSec, { keyFrame: i % fps === 0 });
+        const sceneTime = Math.min(range.end, range.start + i / fps);
+        await renderAtTime(sceneTime);
+        await videoSource.add(i / fps, frameDurSec, { keyFrame: i % fps === 0 });
 
         if (i % 3 === 0 || i === totalFrames - 1) {
           const elapsed = Math.max(0.001, (performance.now() - startPerf) / 1000);
           const curFps = (i + 1) / elapsed;
           const etaSec = Math.max(0, (totalFrames - (i + 1)) / Math.max(1, curFps));
-          onProgress?.({
-            phase: 'rendering',
-            currentFrame: i + 1,
-            totalFrames,
-            fps: curFps,
-            etaSec
-          });
-          await new Promise(resolve => setTimeout(resolve, 0));
+          onProgress?.({ phase: 'rendering', currentFrame: i + 1, totalFrames, fps: curFps, etaSec });
+          await yielder.yieldFrame();
         }
       }
       videoSource.close();
@@ -412,6 +725,8 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
       const renderedAudio = await renderAudioOffline({
         scene,
         duration,
+        startTimeSec: range.start,
+        endTimeSec: range.end,
         params,
         volume,
         audioDataSources,
@@ -448,49 +763,102 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
       // ignore
     }
     splitter?.dispose();
+    yielder.dispose();
   }
 }
 
-export interface ExportPngSequenceOptions {
+export interface ExportProResMovOptions {
   bridge: StudioBridge;
   canvas: HTMLCanvasElement;
   scene: SceneSpec;
   duration: number;
-  fps?: number;
+  startTimeSec?: number;
+  endTimeSec?: number;
+  fps?: ExportFps;
+  params: SceneParams;
   modeSuffix: string;
-  warmup: () => Promise<void>;
+  includeAudio: boolean;
+  volume: number;
+  audioDataSources: string[];
+  media: AssetMediaManager;
+  warmup: (startSec: number) => Promise<void>;
   renderAtTime: (t: number) => Promise<void>;
   onProgress?: (progress: ExportProgress) => void;
   signal?: AbortSignal;
 }
 
 /**
- * Streams lossless PNG frames straight to `workspace/exports/<folder>/frame_00000.png` on disk.
- * Zero in-memory array buildup and zero ZIP packing overhead.
+ * Streams lossless PNG frames directly into a server-managed FFmpeg stdin pipe
+ * to produce broadcast-ready Apple ProRes 4444 (.mov with 10-bit alpha + PCM audio).
  */
-export async function exportPngSequenceToDisk(opts: ExportPngSequenceOptions): Promise<ExportFinalizeResult> {
-  const { bridge, canvas, scene, duration, fps = 60, modeSuffix, warmup, renderAtTime, onProgress, signal } = opts;
-  const totalFrames = Math.max(1, Math.round(duration * fps));
+export async function exportProResMovToDisk(opts: ExportProResMovOptions): Promise<ExportFinalizeResult> {
+  const {
+    bridge,
+    canvas,
+    scene,
+    duration,
+    startTimeSec,
+    endTimeSec,
+    fps = 60,
+    params,
+    modeSuffix,
+    includeAudio,
+    volume,
+    audioDataSources,
+    media,
+    warmup,
+    renderAtTime,
+    onProgress,
+    signal
+  } = opts;
+
+  const range = resolveClipRange(duration, startTimeSec, endTimeSec);
+  const totalFrames = Math.max(1, Math.round(range.clipDuration * fps));
+  const hasAudio = includeAudio && typeof scene.scheduleAudio === 'function' && volume > 0;
 
   onProgress?.({ phase: 'warmup', currentFrame: 0, totalFrames, fps: 0, etaSec: 0 });
-  await warmup();
+  await warmup(range.start);
   throwIfAborted(signal);
 
-  const folderName = `${scene.meta.id}_${modeSuffix}_60fps_png_${makeTimestampTag()}`;
+  const fileName = `${scene.meta.id}_${modeSuffix}_prores4444_${fps}fps_${makeTimestampTag()}.mov`;
   const job = await bridge.startExportJob({
     sceneId: scene.meta.id,
-    format: 'png-sequence',
-    fileName: folderName
+    format: 'prores-mov',
+    fileName,
+    width: canvas.width,
+    height: canvas.height,
+    fps,
+    hasAudio
   });
 
+  const yielder = new UnthrottledYielder();
+
   try {
+    if (hasAudio) {
+      throwIfAborted(signal);
+      onProgress?.({ phase: 'audio', currentFrame: 0, totalFrames, fps: 0, etaSec: 0 });
+      const rendered = await renderAudioOffline({
+        scene,
+        duration,
+        startTimeSec: range.start,
+        endTimeSec: range.end,
+        params,
+        volume,
+        audioDataSources,
+        media
+      });
+      const wavBytes = await encodeAudioBufferToWavBytes(rendered);
+      await bridge.uploadExportAudioWav(job.jobId, wavBytes);
+    }
+
     const startPerf = performance.now();
     for (let i = 0; i < totalFrames; i++) {
       throwIfAborted(signal);
-      await renderAtTime(i / fps);
+      const sceneTime = Math.min(range.end, range.start + i / fps);
+      await renderAtTime(sceneTime);
 
       const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
-      if (!blob) throw new Error(`Failed to encode PNG frame ${i}`);
+      if (!blob) throw new Error(`Failed to encode PNG frame ${i} for ProRes pipe`);
       const bytes = new Uint8Array(await blob.arrayBuffer());
       await bridge.writeExportFrame(job.jobId, i, bytes);
 
@@ -498,14 +866,8 @@ export async function exportPngSequenceToDisk(opts: ExportPngSequenceOptions): P
         const elapsed = Math.max(0.001, (performance.now() - startPerf) / 1000);
         const curFps = (i + 1) / elapsed;
         const etaSec = Math.max(0, (totalFrames - (i + 1)) / Math.max(1, curFps));
-        onProgress?.({
-          phase: 'rendering',
-          currentFrame: i + 1,
-          totalFrames,
-          fps: curFps,
-          etaSec
-        });
-        await new Promise(resolve => setTimeout(resolve, 0));
+        onProgress?.({ phase: 'rendering', currentFrame: i + 1, totalFrames, fps: curFps, etaSec });
+        await yielder.yieldFrame();
       }
     }
 
@@ -518,6 +880,93 @@ export async function exportPngSequenceToDisk(opts: ExportPngSequenceOptions): P
       // ignore
     }
     throw err;
+  } finally {
+    yielder.dispose();
+  }
+}
+
+export interface ExportPngSequenceOptions {
+  bridge: StudioBridge;
+  canvas: HTMLCanvasElement;
+  scene: SceneSpec;
+  duration: number;
+  startTimeSec?: number;
+  endTimeSec?: number;
+  fps?: ExportFps;
+  modeSuffix: string;
+  warmup: (startSec: number) => Promise<void>;
+  renderAtTime: (t: number) => Promise<void>;
+  onProgress?: (progress: ExportProgress) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * Streams lossless PNG frames straight to `workspace/exports/<folder>/frame_00000.png` on disk.
+ */
+export async function exportPngSequenceToDisk(opts: ExportPngSequenceOptions): Promise<ExportFinalizeResult> {
+  const {
+    bridge,
+    canvas,
+    scene,
+    duration,
+    startTimeSec,
+    endTimeSec,
+    fps = 60,
+    modeSuffix,
+    warmup,
+    renderAtTime,
+    onProgress,
+    signal
+  } = opts;
+
+  const range = resolveClipRange(duration, startTimeSec, endTimeSec);
+  const totalFrames = Math.max(1, Math.round(range.clipDuration * fps));
+
+  onProgress?.({ phase: 'warmup', currentFrame: 0, totalFrames, fps: 0, etaSec: 0 });
+  await warmup(range.start);
+  throwIfAborted(signal);
+
+  const folderName = `${scene.meta.id}_${modeSuffix}_${fps}fps_png_${makeTimestampTag()}`;
+  const job = await bridge.startExportJob({
+    sceneId: scene.meta.id,
+    format: 'png-sequence',
+    fileName: folderName
+  });
+
+  const yielder = new UnthrottledYielder();
+
+  try {
+    const startPerf = performance.now();
+    for (let i = 0; i < totalFrames; i++) {
+      throwIfAborted(signal);
+      const sceneTime = Math.min(range.end, range.start + i / fps);
+      await renderAtTime(sceneTime);
+
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error(`Failed to encode PNG frame ${i}`);
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      await bridge.writeExportFrame(job.jobId, i, bytes);
+
+      if (i % 2 === 0 || i === totalFrames - 1) {
+        const elapsed = Math.max(0.001, (performance.now() - startPerf) / 1000);
+        const curFps = (i + 1) / elapsed;
+        const etaSec = Math.max(0, (totalFrames - (i + 1)) / Math.max(1, curFps));
+        onProgress?.({ phase: 'rendering', currentFrame: i + 1, totalFrames, fps: curFps, etaSec });
+        await yielder.yieldFrame();
+      }
+    }
+
+    onProgress?.({ phase: 'finalizing', currentFrame: totalFrames, totalFrames, fps: 0, etaSec: 0 });
+    return await bridge.finalizeExportJob(job.jobId);
+  } catch (err) {
+    try {
+      await bridge.abortExportJob(job.jobId);
+    } catch {
+      // ignore
+    }
+    throw err;
+  } finally {
+    yielder.dispose();
   }
 }
 
@@ -525,6 +974,8 @@ export interface ExportWavOptions {
   bridge: StudioBridge;
   scene: SceneSpec;
   duration: number;
+  startTimeSec?: number;
+  endTimeSec?: number;
   params: SceneParams;
   volume: number;
   audioDataSources: string[];
@@ -537,11 +988,24 @@ export interface ExportWavOptions {
  * Streams 16-bit PCM WAV directly to disk via Mediabunny WavOutputFormat + StreamTarget.
  */
 export async function exportWavToDisk(opts: ExportWavOptions): Promise<ExportFinalizeResult> {
-  const { bridge, scene, duration, params, volume, audioDataSources, media, onProgress, signal } = opts;
+  const {
+    bridge,
+    scene,
+    duration,
+    startTimeSec,
+    endTimeSec,
+    params,
+    volume,
+    audioDataSources,
+    media,
+    onProgress,
+    signal
+  } = opts;
   if (typeof scene.scheduleAudio !== 'function') {
     throw new Error('This scene has no scheduleAudio implementation.');
   }
 
+  const range = resolveClipRange(duration, startTimeSec, endTimeSec);
   onProgress?.({ phase: 'audio', currentFrame: 0, totalFrames: 1, fps: 0, etaSec: 0 });
   const fileName = `${scene.meta.id}_audio_${makeTimestampTag()}.wav`;
   const job = await bridge.startExportJob({
@@ -564,6 +1028,8 @@ export async function exportWavToDisk(opts: ExportWavOptions): Promise<ExportFin
     const rendered = await renderAudioOffline({
       scene,
       duration,
+      startTimeSec: range.start,
+      endTimeSec: range.end,
       params,
       volume,
       audioDataSources,

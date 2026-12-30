@@ -52,8 +52,13 @@ app.get('/api/health', c => {
   return c.json({
     ok: true,
     workspace: paths.root,
-    scenesCount: scanScenes(paths).length
+    scenesCount: scanScenes(paths).length,
+    capabilities: exportManager.getCapabilities()
   });
+});
+
+app.get('/api/capabilities', c => {
+  return c.json(exportManager.getCapabilities());
 });
 
 app.get('/api/events', c => {
@@ -274,13 +279,44 @@ app.get('/api/presets/thumbs/:file', c => {
 });
 
 // ---------------------------------------------------------------------------
-// Direct-to-Disk Streaming Exports & OS Reveal
+// Direct-to-Disk Streaming Exports, History & OS Reveal
 // ---------------------------------------------------------------------------
+app.get('/api/exports', c => {
+  return c.json({ exports: exportManager.listExports() });
+});
+
+app.delete('/api/exports/file/:name', async c => {
+  try {
+    await exportManager.deleteExport(decodeURIComponent(c.req.param('name')));
+    return c.json({ ok: true });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
 app.post('/api/exports/start', async c => {
   try {
-    const body = (await c.req.json()) as { sceneId: string; format: ExportFormat; fileName: string };
+    const body = (await c.req.json()) as {
+      sceneId: string;
+      format: ExportFormat;
+      fileName: string;
+      width?: number;
+      height?: number;
+      fps?: number;
+      hasAudio?: boolean;
+    };
     const result = await exportManager.startJob(body);
     return c.json(result);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.put('/api/exports/:jobId/audio', async c => {
+  try {
+    const buf = Buffer.from(await c.req.arrayBuffer());
+    await exportManager.uploadAudioWav(c.req.param('jobId'), buf);
+    return c.json({ ok: true });
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
   }

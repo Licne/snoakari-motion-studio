@@ -3,14 +3,15 @@ dist/
 *.tsbuildinfo
 .DS_Store
 Thumbs.db
-workspace/exports/
-workspace/assets/image/
-workspace/assets/audio/
-workspace/assets/font/
-workspace/assets/video/
-workspace/presets/thumbs/
-workspace/presets/_memory.json
-workspace/state.json
-!workspace/exports/.gitkeep
+
+# Keep only the built-in demo-snoakari sample scene and workspace markers in Git.
+# All user scenes, uploaded assets, presets, exports, and local state stay local-only.
+workspace/scenes/*
+!workspace/scenes/demo-snoakari/
+workspace/assets/*
 !workspace/assets/.gitkeep
+workspace/presets/*
 !workspace/presets/.gitkeep
+workspace/exports/*
+!workspace/exports/.gitkeep
+workspace/state.json
