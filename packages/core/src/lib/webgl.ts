@@ -2,12 +2,36 @@ import type { ShaderLayer, ShaderLayerOptions, ShaderRenderFrame, WebGLLayer, We
 import { hexToRgb01 } from './math.js';
 
 /**
- * Scene-scoped WebGL resource tracker: prevents context/texture leaks across scene switches and HMR,
- * and removes the legacy global 8-entry LRU eviction bottleneck on multi-shader long videos.
+ * Scene-scoped WebGL resource tracker with shared WebGL2 context pooling:
+ * - `createShaderLayer` pools all fullscreen fragment shaders onto 1 shared WebGL2 context per attribute
+ *   profile, eliminating the browser's ~16 WebGL context ceiling on multi-shader long-form videos.
+ * - `createWebGLLayer` continues to allocate a dedicated native WebGL2 context whenever a scene wants
+ *   unrestricted custom 3D / state-full WebGL rendering.
+ * - Automatically disposes every program, texture, buffer, and context on scene unmount or HMR.
  */
 export class WebGLResourceScope {
   private layers = new Set<{ dispose(): void }>();
+  private sharedHosts = new Map<string, WebGLLayer>();
   private shaderCache = new Map<string, ShaderLayer>();
+
+  private getOrCreateSharedHost(opts: WebGLLayerOptions): WebGLLayer {
+    const key = [
+      opts.alpha !== false ? 'a1' : 'a0',
+      opts.premultipliedAlpha !== false ? 'p1' : 'p0',
+      opts.antialias !== false ? 'aa1' : 'aa0',
+      opts.depth === true ? 'd1' : 'd0',
+      opts.preferWebGL1 === true ? 'g1' : 'g2'
+    ].join(':');
+
+    const existing = this.sharedHosts.get(key);
+    if (existing && existing.ok) {
+      return existing;
+    }
+
+    const host = this.createWebGLLayer(opts);
+    this.sharedHosts.set(key, host);
+    return host;
+  }
 
   createWebGLLayer(opts?: WebGLLayerOptions): WebGLLayer {
     const o = opts || {};
@@ -95,16 +119,19 @@ export class WebGLResourceScope {
 
     const src = String(fragmentSrc || '').trim();
     const isGLSL3 = src.startsWith('#version 300 es');
-    const base = this.createWebGLLayer({
+    const host = this.getOrCreateSharedHost({
       ...o,
       preferWebGL1: !isGLSL3 && o.preferWebGL1 === true
     });
 
-    const gl = base.gl;
+    const gl = host.gl;
     let program: WebGLProgram | null = null;
     let vao: WebGLVertexArrayObject | null = null;
     let vbo: WebGLBuffer | null = null;
     let ok = false;
+    let disposed = false;
+    let snapshotCanvas: HTMLCanvasElement | null = null;
+    let snapshotCtx: CanvasRenderingContext2D | null = null;
     const uniformLocs = new Map<string, WebGLUniformLocation | null>();
     const textureCache = new Map<string, WebGLTexture>();
 
@@ -156,7 +183,7 @@ void main() {
             gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
             gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
             const posLoc = gl.getAttribLocation(program, 'a_pos');
-            if (base.isWebGL2) {
+            if (host.isWebGL2) {
               const gl2 = gl as WebGL2RenderingContext;
               vao = gl2.createVertexArray();
               gl2.bindVertexArray(vao);
@@ -245,12 +272,27 @@ void main() {
       }
     };
 
+    const copyToSnapshot = (physW: number, physH: number): void => {
+      if (!snapshotCanvas) {
+        snapshotCanvas = document.createElement('canvas');
+        snapshotCtx = snapshotCanvas.getContext('2d', { alpha: o.alpha !== false });
+      }
+      if (!snapshotCtx) return;
+      if (snapshotCanvas.width !== physW || snapshotCanvas.height !== physH) {
+        snapshotCanvas.width = physW;
+        snapshotCanvas.height = physH;
+      }
+      snapshotCtx.setTransform(1, 0, 0, 1, 0, 0);
+      snapshotCtx.clearRect(0, 0, physW, physH);
+      snapshotCtx.drawImage(host.canvas, 0, 0, physW, physH);
+    };
+
     const renderTo = (ctx: CanvasRenderingContext2D | null, frame?: ShaderRenderFrame): boolean => {
-      if (!ok || !gl || !program) return false;
+      if (disposed || !ok || !gl || !program) return false;
       nextTexUnit = 0;
       const f = frame || {};
-      const logicalW = f.width || (ctx?.canvas ? ctx.canvas.width : base.canvas.width);
-      const logicalH = f.height || (ctx?.canvas ? ctx.canvas.height : base.canvas.height);
+      const logicalW = f.width || (ctx?.canvas ? ctx.canvas.width : host.canvas.width);
+      const logicalH = f.height || (ctx?.canvas ? ctx.canvas.height : host.canvas.height);
 
       let scale = 1;
       if (ctx && typeof ctx.getTransform === 'function') {
@@ -260,7 +302,14 @@ void main() {
       }
       const physW = Math.max(2, Math.round(logicalW * scale));
       const physH = Math.max(2, Math.round(logicalH * scale));
-      base.resize(physW, physH);
+      host.resize(physW, physH);
+
+      // Isolate shared WebGL2 state cleanly across different shader passes
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.disable(gl.BLEND);
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.colorMask(true, true, true, true);
 
       const cc = f.clearColor || [0, 0, 0, 0];
       gl.clearColor(cc[0], cc[1], cc[2], cc[3]);
@@ -277,7 +326,7 @@ void main() {
         }
       }
 
-      if (vao && base.isWebGL2) {
+      if (vao && host.isWebGL2) {
         (gl as WebGL2RenderingContext).bindVertexArray(vao);
       } else {
         gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
@@ -289,26 +338,54 @@ void main() {
       }
 
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      if (vao && base.isWebGL2) {
+      if (vao && host.isWebGL2) {
         (gl as WebGL2RenderingContext).bindVertexArray(null);
       }
 
       if (ctx) {
         const dw = typeof f.dw === 'number' ? f.dw : logicalW;
         const dh = typeof f.dh === 'number' ? f.dh : logicalH;
-        base.drawTo(ctx, f.dx || 0, f.dy || 0, dw, dh);
+        host.drawTo(ctx, f.dx || 0, f.dy || 0, dw, dh);
+      } else {
+        // Offscreen chaining mode: snapshot into a dedicated 2D canvas so subsequent shaders never overwrite it
+        copyToSnapshot(physW, physH);
       }
       return true;
     };
 
+    const drawTo = (
+      ctx: CanvasRenderingContext2D,
+      dx = 0,
+      dy = 0,
+      dw: number | null = null,
+      dh: number | null = null
+    ) => {
+      if (disposed || !ctx) return;
+      const srcCanvas = snapshotCanvas ?? host.canvas;
+      if (srcCanvas.width <= 0 || srcCanvas.height <= 0) return;
+      if (typeof dw === 'number' && typeof dh === 'number') {
+        ctx.drawImage(srcCanvas, dx, dy, dw, dh);
+      } else {
+        ctx.drawImage(srcCanvas, dx, dy);
+      }
+    };
+
     const layer: ShaderLayer = {
-      canvas: base.canvas,
+      get canvas() {
+        return snapshotCanvas ?? host.canvas;
+      },
       gl,
       ok,
       renderTo,
-      resize: base.resize,
-      drawTo: base.drawTo,
+      resize: (w: number, h: number) => {
+        if (disposed) return;
+        host.resize(w, h);
+      },
+      drawTo,
       dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        this.layers.delete(layer);
         if (gl) {
           for (const tex of textureCache.values()) {
             try {
@@ -318,6 +395,22 @@ void main() {
             }
           }
           textureCache.clear();
+          if (vao && host.isWebGL2) {
+            try {
+              (gl as WebGL2RenderingContext).deleteVertexArray(vao);
+            } catch {
+              // ignore
+            }
+            vao = null;
+          }
+          if (vbo) {
+            try {
+              gl.deleteBuffer(vbo);
+            } catch {
+              // ignore
+            }
+            vbo = null;
+          }
           if (program) {
             try {
               gl.deleteProgram(program);
@@ -327,11 +420,17 @@ void main() {
             program = null;
           }
         }
+        if (snapshotCanvas) {
+          snapshotCanvas.width = 1;
+          snapshotCanvas.height = 1;
+          snapshotCanvas = null;
+          snapshotCtx = null;
+        }
         if (cacheKey) this.shaderCache.delete(cacheKey);
-        base.dispose();
       }
     };
 
+    this.layers.add(layer);
     if (cacheKey) {
       this.shaderCache.set(cacheKey, layer);
     }
@@ -340,15 +439,26 @@ void main() {
   }
 
   disposeAll(): void {
+    // Dispose shader programs/textures first, then release shared WebGL contexts last
+    const hostSet = new Set<{ dispose(): void }>(this.sharedHosts.values());
     const items = Array.from(this.layers);
     for (const item of items) {
+      if (hostSet.has(item)) continue;
       try {
         item.dispose();
       } catch {
         // ignore
       }
     }
+    for (const host of hostSet) {
+      try {
+        host.dispose();
+      } catch {
+        // ignore
+      }
+    }
     this.layers.clear();
+    this.sharedHosts.clear();
     this.shaderCache.clear();
   }
 }

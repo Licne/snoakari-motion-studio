@@ -4,17 +4,19 @@ SnoAkari Motion Studio 不对创意渲染设限：你可以自由使用原生 **
 
 ---
 
-## 1. 推荐格式：模块化 TS/JS 场景（支持原地 HMR）
+## 1. 唯一创作契约：`defineScene`（模块化 TS/JS，支持原地 HMR）
 
-在 `workspace/scenes/<scene-id>/` 下创建 `index.ts`（可按需拆分为 `shots/*.ts`、`shaders/*.glsl?raw`、`utils/*.ts`）：
+在 `workspace/projects/<project-id>/clips/<clip-id>/`（或公共区 `workspace/common/clips/<clip-id>/`）下创建 `index.ts`（可自由拆分为任意普通 `.ts`、`shaders/*.glsl?raw`、`utils/*.ts` 模块）：
+
+> **设计原则**：只有中间参数层（`meta` + `schema`）由 Studio 规范；渲染与音频核心直接暴露浏览器最原本的 **Canvas 2D**、**WebGL2 / GLSL**（`createShaderLayer` 底层自动共享单一 WebGL2 上下文池，写几十个 Shader 也不会触及 16 上下文上限）与 **Web Audio**，不规定任何分镜或转场框架。
 
 ```ts
 import { defineScene } from '@snoakari/core';
 
 export default defineScene({
   meta: {
-    id: 'my-scene',
-    name: { en: 'My Scene', zh: '我的场景' },
+    id: 'my-clip',
+    name: { en: 'My Clip', zh: '我的片段' },
     category: { en: 'Title', zh: '标题' },
     description: { en: 'Short note', zh: '简短说明' },
     width: 1920,
@@ -22,10 +24,14 @@ export default defineScene({
     defaultDuration: 5.0,
     minDuration: 0.5,
     maxDuration: 3600,
-    defaultLoop: false
+    defaultLoop: false,
+    // 可选：纯展示用的时间轴书签，仅方便审片跳转，不影响渲染逻辑
+    markers: [
+      { time: 0, label: { en: 'Intro', zh: '开场' } }
+    ]
   },
 
-  // 声明式参数面板（短片/MV 可留空 []）
+  // 声明式参数面板（短片/PV 可留空 [] 或仅暴露核心调参项）
   // 支持: text | textarea | number | range | select | color | checkbox | image | audio | font | video | subtitle
   schema: [
     { key: 'title', label: { en: 'Title', zh: '主标题' }, type: 'text', default: 'HELLO' },
@@ -34,7 +40,12 @@ export default defineScene({
     { key: 'subs', label: { en: 'Subtitles', zh: '字幕 (.srt)' }, type: 'subtitle', default: '' }
   ],
 
-  // 可选：场景挂载时初始化一次自定义 WebGL2 / FBO / 缓存
+  // 可选：声明式长音频轨（BGM / 配音），自动支持 30 秒分块流式离线导出、任意 Seek 与 lib.audio 离线分析
+  audioTracks: [
+    // { id: 'bgm', source: 'asset://common/aud_xxx', gain: 0.85, fadeIn: 1.0, fadeOut: 2.0, analyze: true }
+  ],
+
+  // 可选：片段挂载时初始化一次自定义 WebGL2 / FBO / 缓存
   async init(env) {},
 
   // 可选：离线导出或异步资源就绪钩子（确保首帧无空白/闪烁）
@@ -54,65 +65,21 @@ export default defineScene({
     // const activeSub = lib.subtitles.getActiveCue(String(params.subs || ''), t);
   },
 
-  // 可选：程序化音效或导入音频排程（始终相对 startTime 排程并接入 dest）
+  // 可选：原生 Web Audio 排程（始终相对 startTime 排程并接入 dest；长片亦可提供 scheduleAudioWindow）
   scheduleAudio(audioCtx, dest, startTime, duration, params, sfx) {},
 
-  // 可选：切场景或 HMR 热更新时释放自定义资源（lib 创建的 WebGL 层会自动回收）
+  // 可选：切片段或 HMR 热更新时释放自定义资源（lib 创建的 WebGL 层会自动回收）
   dispose() {}
 });
 ```
 
 ---
 
-## 2. 超长视频编排：`defineSequence` + `Shot` 模块（10~60 分钟）
+## 2. 长片与复杂多 Shader 创作说明
 
-对于多镜头短片、解说长片或 MV，可使用 `defineSequence(...)` 将整片拆分为独立 `ShotModule`（每个镜头拥有独立 `WebGLResourceScope`，离开时间窗自动 `dispose` 释放显存），并原生支持转场（`cut` / `crossfade` / `fade-black`）、全局音轨分块离线渲染与 SRT 字幕锚点：
-
-```ts
-import { defineSequence } from '@snoakari/core';
-
-export default defineSequence({
-  meta: {
-    id: 'my-long-film',
-    name: { en: 'Long Film', zh: '长片示例' },
-    width: 1920,
-    height: 1080
-  },
-  audioTracks: [
-    { id: 'bgm', source: 'asset://aud_xxx', gain: 0.7, loop: true, fadeOut: 2.0, analyze: true },
-    { id: 'vo', source: 'param:voiceover', start: 1.5, gain: 1.0 }
-  ],
-  subtitles: 'param:srt',
-  shots: [
-    {
-      id: 'intro',
-      name: { en: 'Intro', zh: '开场' },
-      duration: 8,
-      render(ctx, localT, shotDur, params, lib, shot) {
-        const beat = lib.audio.sample(shot.globalTime, 'bgm').bass;
-        // 仅在命中该镜头时挂载与渲染，离开时间窗自动回收 WebGL2 资源
-      }
-    },
-    {
-      id: 'main',
-      name: { en: 'Main', zh: '主段落' },
-      duration: 24,
-      transitionIn: { type: 'crossfade', duration: 0.8 },
-      assets: { videos: ['param:footage'] },
-      render(ctx, localT, shotDur, params, lib) {
-        const vf = lib.getVideoFrame(String(params.footage || ''), localT);
-        if (vf) ctx.drawImage(vf, 0, 0, lib.width, lib.height);
-      }
-    }
-  ],
-  renderOverlay(ctx, t, duration, params, lib) {
-    const cue = lib.subtitles.getActiveCue(String(params.srt || ''), t);
-    if (cue) {
-      // 在所有镜头上方叠加统一字幕 / 水印 / HUD
-    }
-  }
-});
-```
+- **自由模块化与无限制导演**：无论 5 秒标题还是多分钟长片，均使用唯一的 `defineScene`。AI 完全掌控连续时间轴 `t`，可自由实现一镜到底、共享虚拟相机、粒子/几何 Morph、双缓冲自定义 GLSL 转场或干脆利落的节拍硬切，代码可按普通 `.ts` / `.glsl` 模块自由组织并享原地 HMR。
+- **共享 WebGL2 上下文池**：`lib.createShaderLayer(fragSrc, { key })` 底层自动将所有片段着色器池化至单一共享 WebGL2 上下文（调用 `renderTo(null)` 时自动快照到独立 2D 画布以支持多 Pass 纹理串联），彻底消除浏览器 ~16 个 WebGL 上下文上限。
+- **长音频与精细节拍对齐**：使用 `audioTracks` 或 `scheduleAudioWindow` 自动启用 30 秒分块流式离线渲染与任意时间点 Seek；配合 `studio-cli.mjs audio analyze <asset://...>` 可在创作前提取 ±16ms 精度的 `bpm / beats / onsets / sections / silences` 时间锚点。
 
 ---
 

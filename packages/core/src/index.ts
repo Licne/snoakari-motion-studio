@@ -12,5 +12,5 @@ export * from './exporter/yield.js';
 export * from './exporter/pipeline.js';
 export * from './runtime/legacyAdapter.js';
 export * from './runtime/audioPlayer.js';
-export * from './runtime/sequence.js';
+export * from './runtime/defineScene.js';
 export * from './runtime/sceneHost.js';

@@ -186,7 +186,7 @@ export interface StudioStore {
     id: string;
     name?: string;
     projectId: string | null;
-    template?: 'basic' | 'shader' | 'sequence';
+    template?: 'basic' | 'shader';
   }) => Promise<void>;
   moveClip: (scopeKey: string, targetProjectId: string | null) => Promise<void>;
   duplicateClip: (scopeKey: string) => Promise<void>;

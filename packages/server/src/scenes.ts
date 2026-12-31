@@ -134,64 +134,8 @@ export function scanScenes(paths: WorkspacePaths, projects?: ProjectRecord[]): S
 function buildClipTemplate(
   id: string,
   displayName: string,
-  template: 'basic' | 'shader' | 'sequence'
+  template: 'basic' | 'shader'
 ): string {
-  if (template === 'sequence') {
-    return `import { defineSequence } from '@snoakari/core';
-
-export default defineSequence({
-  meta: {
-    id: ${JSON.stringify(id)},
-    name: { en: ${JSON.stringify(displayName)}, zh: ${JSON.stringify(displayName)} },
-    category: { en: 'Sequence', zh: '多镜长片' },
-    width: 1920,
-    height: 1080,
-    defaultDuration: 8,
-    defaultLoop: true
-  },
-  schema: [
-    { key: 'title', label: { en: 'Title', zh: '主标题' }, type: 'text', default: ${JSON.stringify(displayName)} },
-    { key: 'accent', label: { en: 'Accent Color', zh: '主题色' }, type: 'color', default: '#6366f1' }
-  ],
-  shots: [
-    {
-      id: 'shot-1',
-      name: { en: 'Opening', zh: '开场' },
-      duration: 4,
-      render(ctx, shot, params, lib) {
-        const p = lib.ease.outCubic(Math.min(1, shot.localTime / 0.8));
-        ctx.save();
-        ctx.fillStyle = String(params.accent || '#6366f1');
-        ctx.globalAlpha = p;
-        ctx.font = \`700 \${Math.round(86 * lib.scaleRef)}px "Inter", "Microsoft YaHei", sans-serif\`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(String(params.title || ''), lib.width * 0.5, lib.height * 0.5 + (1 - p) * 32);
-        ctx.restore();
-      }
-    },
-    {
-      id: 'shot-2',
-      name: { en: 'Outro', zh: '落版' },
-      duration: 4,
-      transitionIn: { type: 'crossfade', duration: 0.5 },
-      render(ctx, shot, params, lib) {
-        const p = lib.ease.outCubic(Math.min(1, shot.localTime / 0.8));
-        ctx.save();
-        ctx.fillStyle = '#f8fafc';
-        ctx.globalAlpha = p;
-        ctx.font = \`600 \${Math.round(54 * lib.scaleRef)}px "Inter", "Microsoft YaHei", sans-serif\`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(\`\${String(params.title || '')} · 02\`, lib.width * 0.5, lib.height * 0.5);
-        ctx.restore();
-      }
-    }
-  ]
-});
-`;
-  }
-
   if (template === 'shader') {
     return `import { defineScene } from '@snoakari/core';
 
@@ -281,7 +225,7 @@ export function createClip(
     id: string;
     name?: string;
     projectId?: string | null;
-    template?: 'basic' | 'shader' | 'sequence';
+    template?: 'basic' | 'shader';
   }
 ): SceneEntryInfo {
   const cleanSlug = sanitizeSlug(input.id, `clip-${Date.now().toString(36)}`);

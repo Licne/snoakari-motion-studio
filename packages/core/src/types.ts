@@ -101,48 +101,9 @@ export interface AudioAnalysisLib {
   hasData(sourceKey?: string): boolean;
 }
 
-export type ShotTransitionType = 'cut' | 'crossfade' | 'fade-black';
-
-export interface ShotTransition {
-  type: ShotTransitionType;
-  duration: number;
-}
-
-export interface ShotRenderContext {
-  id: string;
-  name?: LocalizedText;
-  index: number;
-  start: number;
-  end: number;
-  duration: number;
-  localTime: number;
-  progress: number;
-  globalTime: number;
-  totalDuration: number;
-}
-
-export interface ShotAssetManifest {
-  images?: string[];
-  videos?: string[];
-  audio?: string[];
-  subtitles?: string[];
-}
-
-export interface ResolvedShotInfo {
-  id: string;
-  name?: LocalizedText;
-  index: number;
-  start: number;
-  end: number;
-  duration: number;
-  transitionIn?: ShotTransition;
-}
-
-export interface SequenceMetadata {
-  shots: ResolvedShotInfo[];
-  totalDuration: number;
-  audioTrackCount: number;
-  hasSubtitles: boolean;
+export interface TimelineMarker {
+  time: number;
+  label: LocalizedText;
 }
 
 export type SchemaFieldType =
@@ -199,6 +160,8 @@ export interface SceneMeta {
   videoAssets?: string[];
   subtitleAssets?: string[];
   audioAnalysisSources?: string[];
+  /** Optional display-only timeline jump markers for reviewing longer clips. Does not affect rendering. */
+  markers?: TimelineMarker[];
 }
 
 export type SceneParams = Record<string, unknown>;
@@ -296,7 +259,6 @@ export interface StudioLib {
   getVideoMeta(srcOrKey: string): VideoAssetMeta | null;
   audio: AudioAnalysisLib;
   subtitles: SubtitleLib;
-  shot?: ShotRenderContext;
   hexToRgb01(hex: string): [number, number, number];
   createWebGLLayer(opts?: WebGLLayerOptions): WebGLLayer;
   createShaderLayer(fragmentSrc: string, opts?: ShaderLayerOptions): ShaderLayer;
@@ -353,10 +315,30 @@ export interface SfxLib {
   playAudioData(ctx: BaseAudioContext, dest: AudioNode, srcOrKey: string, opts?: PlayAudioDataOptions): AudioBufferSourceNode | null;
 }
 
+export interface SceneAudioTrack {
+  id: string;
+  /** Asset ref (`asset://...`), URL, or `param:<schemaKey>` */
+  source: string;
+  start?: number;
+  offset?: number;
+  duration?: number;
+  gain?: number;
+  loop?: boolean;
+  fadeIn?: number;
+  fadeOut?: number;
+  analyze?: boolean;
+  analysisKey?: string;
+}
+
 export interface SceneSpec<TParams extends SceneParams = SceneParams> {
   meta: SceneMeta;
   schema?: SchemaField[];
-  sequence?: SequenceMetadata;
+  /**
+   * Optional declarative audio tracks (BGM / voiceover / stems).
+   * Automatically enables 30s chunked streaming offline export, arbitrary-offset seeking, and `lib.audio` analysis
+   * without imposing any visual structure on `render()`.
+   */
+  audioTracks?: SceneAudioTrack[];
   init?(env: SceneInitContext): void | Promise<void>;
   prepareFrame?(t: number, duration: number, params: TParams, lib: StudioLib): void | Promise<void>;
   render(ctx: CanvasRenderingContext2D, t: number, duration: number, params: TParams, lib: StudioLib): void;
@@ -369,7 +351,7 @@ export interface SceneSpec<TParams extends SceneParams = SceneParams> {
     sfx: SfxLib
   ): void;
   /**
-   * Optional windowed audio scheduler for long-form sequences (10~60 min).
+   * Optional windowed audio scheduler for long-form clips (10~60 min).
    * Schedules only audio intersecting `[windowStart, windowEnd]`, placing `windowStart` at `audioCtxTimeOffset`.
    */
   scheduleAudioWindow?(
@@ -388,81 +370,7 @@ export interface SceneSpec<TParams extends SceneParams = SceneParams> {
     videos?: string[];
     subtitles?: string[];
   };
-  /** Optional mode hint letting Sequence tighten shot eviction during sequential offline exports. */
-  setExportMode?(isExporting: boolean): void;
   dispose?(): void;
-}
-
-export interface ShotModule<TParams extends SceneParams = SceneParams> {
-  id: string;
-  name?: LocalizedText;
-  start?: number;
-  end?: number;
-  duration?: number;
-  transitionIn?: ShotTransition;
-  assets?: ShotAssetManifest;
-  init?(env: SceneInitContext, lib: StudioLib): void | Promise<void>;
-  prepareFrame?(
-    localTime: number,
-    shotDuration: number,
-    params: TParams,
-    lib: StudioLib,
-    shot: ShotRenderContext
-  ): void | Promise<void>;
-  render(
-    ctx: CanvasRenderingContext2D,
-    localTime: number,
-    shotDuration: number,
-    params: TParams,
-    lib: StudioLib,
-    shot: ShotRenderContext
-  ): void;
-  scheduleAudio?(
-    audioCtx: BaseAudioContext,
-    dest: AudioNode,
-    shotStartTime: number,
-    shotDuration: number,
-    params: TParams,
-    sfx: SfxLib,
-    windowStart?: number,
-    windowEnd?: number
-  ): void;
-  dispose?(): void;
-}
-
-export interface SequenceAudioTrack {
-  id: string;
-  /** Asset ref (`asset://...`), URL, or `param:<schemaKey>` */
-  source: string;
-  start?: number;
-  offset?: number;
-  duration?: number;
-  gain?: number;
-  loop?: boolean;
-  fadeIn?: number;
-  fadeOut?: number;
-  analyze?: boolean;
-  analysisKey?: string;
-}
-
-export interface SequenceSpec<TParams extends SceneParams = SceneParams> {
-  meta: SceneMeta;
-  schema?: SchemaField[];
-  audioTracks?: SequenceAudioTrack[];
-  subtitles?: string;
-  shots: Array<ShotModule<TParams>>;
-  renderOverlay?(
-    ctx: CanvasRenderingContext2D,
-    t: number,
-    duration: number,
-    params: TParams,
-    lib: StudioLib
-  ): void;
-  scheduleAudio?: SceneSpec<TParams>['scheduleAudio'];
-}
-
-export function defineScene<TParams extends SceneParams = SceneParams>(spec: SceneSpec<TParams>): SceneSpec<TParams> {
-  return spec;
 }
 
 export type ResourceScopeKind = 'common' | 'project';
@@ -776,7 +684,7 @@ export interface StudioBridge {
     id: string;
     name?: string;
     projectId?: string | null;
-    template?: 'basic' | 'shader' | 'sequence';
+    template?: 'basic' | 'shader';
   }): Promise<SceneEntryInfo>;
   moveClip(scopeKey: string, targetProjectId: string | null): Promise<{ entry: SceneEntryInfo; migratedResources: number }>;
   duplicateClip(

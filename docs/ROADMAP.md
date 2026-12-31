@@ -34,11 +34,11 @@
   - 实时预览走同源 `<video>`（配合服务端流式 HTTP `Range 206` 与 `requestVideoFrameCallback`）；
   - 离线导出严格不依赖 `<video>.currentTime` seek，采用 **`mediabunny` (`CanvasSink` + `AudioBufferSink`) + WebCodecs `VideoDecoder`** 帧精确抽帧并提取视频音轨混音。
 
-### V2.2 · 超长视频直出（Shot + 轻量 Sequence 编排）（已于 `v1.2.0` 完成）
-- [x] 顶层引入轻量 `defineSequence(...)` 清单，将 10~60 分钟长片拆分为独立 `ShotModule`（内置 `cut` / `crossfade` / `fade-black` 转场与工作台分镜时间轴条）：
-  - 实时预览与导出**懒激活 / 自动回收**当前时间 `t` 命中的 1~2 个 Shot 及其独立 `WebGLResourceScope`；
-  - 音频支持 **30s 分块流式离线渲染**、超长片任意时间点实时 seek 播放（`scheduleAudioWindow`），以及全局配音/BGM/SRT（`type: 'subtitle'` + `lib.subtitles`）时间锚点对齐；
-  - 支持离线确定性 60Hz 音频包络与 32 段对数 FFT 频谱分析注入 `lib.audio`。
+### V2.2 · 纯引擎长片底座（共享 WebGL2 上下文池 + 分块长音频 + 离线频谱与字幕）
+- [x] **回归唯一纯粹入口 `defineScene`**（已移除强行规定分镜与转场的 `defineSequence` / `ShotModule` 框架，彻底解放 AI 自主导演一镜到底、Morph 与自定义转场）：
+  - `WebGLResourceScope` 将 `createShaderLayer` 自动池化至单一共享 WebGL2 上下文（支持离屏多 Pass 快照），从底层根治浏览器 ~16 上下文上限；
+  - `defineScene` 原生支持可选声明式 `audioTracks`（**30s 分块流式离线渲染**与超长片任意时间点实时 Seek）及纯展示用可选时间轴书签 `meta.markers`；
+  - 支持离线确定性 60Hz 音频包络/32 段 FFT 频谱（`lib.audio`）、SRT 字幕锚点（`lib.subtitles`）及 `studio-cli audio analyze` 毫秒级节拍/停顿结构分析。
 
 ### V2.2.5 · 模块化本地工作台与前端全面重构（已于 `v1.3.0` 完成）
 - [x] **统一领域模型与对称模块化存储**：确立 `项目 (Project)` / `公共区 (Common)` / `片段 (Clip)` / `资源 (Resource)` 架构，物理收拢为 `workspace/projects/<id>/`（内含 `project.json`、`clips/<id>/.studio/` 预设记忆、专属 `resources/`）与完全对称的 `workspace/common/`，并内置一次性旧目录自动平滑迁移。
@@ -48,7 +48,7 @@
 
 ### V2.3 · 可选本机 FFmpeg 后端与分段缓存拼接
 - [x] 探测本机（或一键下载工作区便携版）FFmpeg，免重启即时解锁 **ProRes 4444 (.mov 透明 BT.709)** 与调色板优化透明 **GIF** 导出；
-- [ ] 超长片按 Shot 分段编码 + 哈希缓存 + `ffmpeg -f concat -c copy` 增量重渲无损秒合；
+- [ ] 超长片按时间段编码 + 哈希缓存 + `ffmpeg -f concat -c copy` 增量重渲无损秒合；
 - [ ] 非常规编码视频自动生成轻代理（Proxy）供流畅预览。
 
 ### V2.4 · Agent 协作闭环与桌面应用形态

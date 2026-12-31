@@ -108,7 +108,7 @@ export class HttpStudioBridge implements StudioBridge {
     id: string;
     name?: string;
     projectId?: string | null;
-    template?: 'basic' | 'shader' | 'sequence';
+    template?: 'basic' | 'shader';
   }): Promise<SceneEntryInfo> {
     const data = await checkJson<{ clip: SceneEntryInfo }>(
       await fetch(`${this.apiBase}/clips`, {

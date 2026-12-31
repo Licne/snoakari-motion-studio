@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * lint-scene.mjs — Zero-dependency static pre-flight linter for SnoAkari Motion Studio (v1.2+)
- * Supports modular TS/JS/GLSL scene folders (`defineScene` / `defineSequence`) and legacy `scene.js`.
+ * lint-scene.mjs — Zero-dependency static pre-flight linter for SnoAkari Motion Studio
+ * Supports modular TS/JS/GLSL clips (`defineScene`) and legacy `scene.js`.
  *
  * Usage:
  *   node lint-scene.mjs <scene-dir-or-file> [more-targets...]
@@ -225,11 +225,11 @@ function lintTarget(target) {
       });
     } else if (modEntry) {
       const content = fs.readFileSync(modEntry, 'utf8');
-      if (!/export\s+default\b/.test(content) || !/\b(defineScene|defineSequence)\s*[<(]/.test(content)) {
+      if (!/export\s+default\b/.test(content) || !/\bdefineScene\s*[<(]/.test(content)) {
         results.push({
           file: modEntry,
           errors: [],
-          warnings: [{ line: 1, msg: 'Module entry should `export default defineScene(...)` or `export default defineSequence(...)`.' }]
+          warnings: [{ line: 1, msg: 'Module entry should `export default defineScene(...)`.' }]
         });
       }
     }

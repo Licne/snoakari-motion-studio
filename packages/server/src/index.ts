@@ -459,13 +459,16 @@ app.post('/api/clips', async c => {
       id: string;
       name?: string;
       projectId?: string | null;
-      template?: 'basic' | 'shader' | 'sequence';
+      template?: 'basic' | 'shader';
     };
     if (!body?.id) return c.json({ error: 'Missing clip id' }, 400);
     if (body.projectId && body.projectId !== 'common' && !projectStore.get(body.projectId)) {
       return c.json({ error: `Project not found: ${body.projectId}` }, 404);
     }
-    const entry = createClip(paths, body);
+    const entry = createClip(paths, {
+      ...body,
+      template: body.template === 'shader' ? 'shader' : 'basic'
+    });
     broadcastWorkspaceEvent('workspace-changed', { reason: 'clip-created', scopeKey: entry.scopeKey });
     return c.json({ clip: entry, scene: entry }, 201);
   } catch (err) {

@@ -2,25 +2,26 @@
 name: snoakari-motion-studio
 description: >-
   Create, iterate, inspect, and export HTML5 Canvas 2D, WebGL2/GLSL, Web Audio,
-  and WebCodecs motion graphics clips or long-form sequences inside the local
-  SnoAkari Motion Studio (v1.3+). Keeps AI 100% focused on visual craft and code
-  drawing via minimalist `defineScene` / `defineSequence` APIs, while delegating
-  project/clip/resource organization and modular pack import/export to `studio-cli`.
+  and WebCodecs motion graphics clips or films inside the local SnoAkari Motion
+  Studio. Only the parameter layer (`meta` + `schema`) is structured; the
+  rendering core exposes the pure native engine via `defineScene`, while
+  project/clip/resource organization, audio analysis, snapshots, and export
+  stay on `studio-cli`.
 license: AGPL-3.0
 metadata:
   author: Licne
   repository: https://github.com/Licne/snoakari-motion-studio
-  version: "1.5.0"
+  version: "1.6.0"
 ---
 
 # SnoAkari Motion Studio Skill
 
-> **North Star**: Keep 100% of your creative attention on **drawing, motion aesthetics, shaders, typography, and choreography**. Never rebuild players, timelines, forms, or exporters, and never manually edit `.studio/*.json`, `project.json`, or `resources/index.json`—let `studio-cli.mjs` handle all workspace plumbing atomically.
+> **North Star**: Only the **parameter layer** (`meta` + `schema`) is structured for the Studio UI; the **creative core** exposes the pure native browser engine (**Canvas 2D**, **WebGL2 / GLSL**, **Web Audio**) through a single minimalist `defineScene` entry—never prescribing how you structure scenes, camera moves, morphs, or transitions. Keep 100% of your creative attention on **visual craft, motion aesthetics, shaders, typography, and direction**, and let `studio-cli.mjs` handle all workspace plumbing atomically.
 >
 > **Terminology**:
 > - **Project（项目）**: Groups related clips + project-specific resources (character sprites, screenshots, voiceovers).
-> - **Common Area（公共区）**: Default home for unassigned/reusable clips & shared resources (fonts, logos, common SFX).
-> - **Clip（片段）**: AI-generated, parameterizable, renderable motion unit (`defineScene` or `defineSequence`).
+> - **Common Area（公共区）**: Default home for unassigned/reusable clips & shared resources (fonts, logos, common audio).
+> - **Clip（片段）**: AI-generated, parameterizable, renderable motion unit (`defineScene`).
 > - **Resource（资源）**: Static media file (`image`, `video`, `audio`, `subtitle`, `font`) referenced via `asset://...`.
 
 ---
@@ -28,28 +29,28 @@ metadata:
 ## Step 1: Discovery Interview (Clarify Only What Is Missing)
 
 Ask at most 1 concise round (3–5 bullets) for unspecified items:
-1. **Editable Params**: Reusable overlay/template (which Inspector fields?) vs. film/explainer/MV (`schema: []` or minimal slots).
+1. **Editable Params**: Reusable overlay/template (which Inspector fields?) vs. film/explainer/PV (`schema: []` or minimal slots).
 2. **Aesthetic Direction & Exclusions**: Visual mood, references, clichés to avoid.
 3. **Framing & Alpha**: Aspect ratio (`16:9` default) and transparent alpha vs. opaque background / Stage Reference Backdrop.
-4. **Duration & Rhythm**: Total duration, loop (`defaultLoop`), or multi-shot structure.
+4. **Duration & Rhythm**: Total duration, loop (`defaultLoop`), or music/voiceover pacing.
 5. **Resources**: Local images, videos, audio, fonts, or `.srt`/`.vtt` files to ingest.
 
 **Fast-Track**: If the user says "直接做 / 先出一版 / just build a draft", skip the interview and iterate live via HMR.
 
 ---
 
-## Step 2: Claim Your File Path & Inspect Resources (3 Commands)
+## Step 2: Claim Your File Path & Inspect Resources
 
 Check Studio connectivity, create your clip in the right Project (or omit `--project` for Common Area), and list available resources:
 
 ```bash
 node "<skill-dir>/scripts/studio-cli.mjs" health
-node "<skill-dir>/scripts/studio-cli.mjs" clip create <clip-id> --name "<Title>" [--project <proj-id>] [--template basic|shader|sequence]
+node "<skill-dir>/scripts/studio-cli.mjs" clip create <clip-id> --name "<Title>" [--project <proj-id>] [--template basic|shader]
 node "<skill-dir>/scripts/studio-cli.mjs" resources [--project <proj-id>]
 ```
 
-- `clip create` returns `entryFile` (the **only file path** you need to focus on) and a live preview `studioUrl`.
-- Need to upload a local image/video/audio/font/subtitle first?
+- `clip create` returns `entryFile` (`index.ts` inside the clip folder) and a live preview `studioUrl`.
+- Upload a local image/video/audio/font/subtitle first when needed:
   ```bash
   node "<skill-dir>/scripts/studio-cli.mjs" upload "<local-file>" [--project <proj-id>|common]
   ```
@@ -63,25 +64,25 @@ node "<skill-dir>/scripts/studio-cli.mjs" resources [--project <proj-id>]
   node "<skill-dir>/scripts/studio-cli.mjs" live
   node "<skill-dir>/scripts/studio-cli.mjs" state --clip <scopeKey>
   ```
-- **Only when the user asks to organize projects, move clips, promote resources, or export/import `.zip` packs**: read [project-ops.md](./references/project-ops.md).
+- **Only when organizing projects, moving/duplicating clips, promoting resources, or exporting/importing `.zip` packs**: read [project-ops.md](./references/project-ops.md).
 
 ---
 
 ## Step 3: Write Pure Creative Code
 
 Load craft references **on demand**:
-- **Scene & Sequence API**: [scene-and-sequence-api.md](./references/scene-and-sequence-api.md)
+- **Engine & Parameter API (`defineScene`)**: [scene-api.md](./references/scene-api.md)
 - **WebGL2 / GLSL / Video Textures**: [webgl-video-shaders.md](./references/webgl-video-shaders.md)
-- **Long-form 30s–60min Films / SRT / FFT Audio**: [long-form-production.md](./references/long-form-production.md)
+- **Long-Form Films, Multi-Track Audio, Beats & SRT**: [long-form-production.md](./references/long-form-production.md)
 
-Write purely inside the clip directory (`index.ts` + optional helper `.ts` / `.glsl?raw`). Optional `field.group` and `field.description` may be added on `schema` fields when a template has many controls—never required.
+Write freely inside the clip directory (`index.ts` + any helper `.ts` / `.glsl?raw` modules you want). You own the entire timeline `t`: design continuous camera moves, one-take morphs, custom GLSL transitions, or clean cuts directly in code—the engine pools `createShaderLayer` onto a shared WebGL2 context so even dozens of shaders use only 1 GPU context. Optional `field.group` / `field.description` on `schema` fields and optional `meta.markers` for timeline navigation are available when helpful, never required.
 
 ### Mandatory Invariants
-- **Pure Time Determinism**: Derive every frame strictly from `t` (or shot `localTime`) + `lib.prng(seed)`. Never use `Math.random()`, `Date.now()`, or `performance.now()`.
-- **Verified Host APIs**:
-  - `lib.ease`: `linear`, `outCubic`, `inCubic`, `inOutCubic`, `outQuart`, `outExpo`, `outBack`, `inOutSine`.
+- **Pure Time Determinism**: Derive every frame strictly from `t` + `lib.prng(seed)`. Never use `Math.random()`, `Date.now()`, or `performance.now()`.
+- **Export-Parity Bridges**:
+  - `lib.ease`: `linear`, `outCubic`, `inCubic`, `inOutCubic`, `outQuart`, `outExpo`, `outBack`, `inOutSine` (or write any custom easing function yourself).
   - Video: always via `lib.getVideoFrame(ref, t, opts)` (+ `await lib.prepareVideoFrame(...)` for remapped time). Never create raw `<video>` or seek `.currentTime`.
-  - Audio: always via the provided `audioCtx` & `dest` (never `new AudioContext()`).
+  - Audio: always via `audioTracks` or the provided `audioCtx` & `dest` (never `new AudioContext()`).
 - **Zero UI / Node Imports**: Never import `react`, `vue`, or `node:*` inside clips.
 - **Responsive & Clean Alpha**: Scale with `lib.scaleRef`, fit text with `lib.fitFontSize` / `lib.wrapText`, and keep transparent backgrounds clean (`rgba(0,0,0,0)`).
 

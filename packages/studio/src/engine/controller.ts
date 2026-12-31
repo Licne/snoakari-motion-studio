@@ -768,7 +768,6 @@ export class StudioEngineController {
     const ctx = this.ctx;
 
     const warmup = async (startSec: number) => {
-      scene.setExportMode?.(true);
       await this.video.beginOfflineSession(videoSources);
       await this.host.warmupForExport({
         canvas,
@@ -956,7 +955,6 @@ export class StudioEngineController {
       if (err instanceof ExportAbortedError) return null;
       throw err;
     } finally {
-      scene.setExportMode?.(false);
       await this.video.endOfflineSession();
       this.exportAbort = null;
       this.exportBgFill = null;

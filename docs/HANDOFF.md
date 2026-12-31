@@ -29,6 +29,10 @@
 - 完成 **音频体验升级 + AI 离线节拍/结构分析（`v1.5` 能力集）**，并在 `AGENTS.md` 固化「全局开发思维（Holistic Engineering）」：
   - **审片音频体验**：舞台底部播放栏新增快捷静音/音量弹出条（`M` 快捷键、4 档预设、拖拽解静音，兼容窄屏自动换行）；资源面板与属性栏 `audio` 字段支持点击直接试听与进度条点击定位，并与主舞台播放/导出/删除全局互斥；进度条轨道内嵌零空闲开销的 DPR 高清音频波形背景（复用 `LiveAudioPlayer` 预渲染缓存与离线 `AudioAnalysisTrack`）。
   - **AI 离线音频节拍与结构分析**：新增服务端 `ServerAudioAnalyzer`（`POST /api/audio/analyze`，FFmpeg 统一解码任意音视频音轨 + 纯 JS WAV 零依赖兜底 + LRU 缓存 + 1200s 内存护栏）与 `studio-cli.mjs audio analyze <asset://...|file>`，输出 ±16ms 瞬态重音/鼓点（`onsets`）、自相关 `bpm` + 置信度与相位对齐拍点（`beats`）、能量分段（`sections`）及口播/静音区间（`speechSegments` / `silences`）；保持 100% 比特原声直出（不加有延迟/染色的全局压缩器，不加限制 AI 创造力的程序化音效预设原语），并同步升级捆绑与全局 Skill 至 `v1.5.0`。
+- 完成 **创作渲染核心彻底净化（移除 `defineSequence` 分镜框架，升级共享 WebGL2 上下文池）**：
+  - **回归纯引擎哲学**：确立「只由我们规范中间参数层（`meta` + `schema`），非创作走外部接口，创作层只暴露最原本的原生引擎」；彻底移除 `defineSequence` / `ShotModule` / `transitionIn` 与 `sequence` 脚手架模板，创作契约回归唯一极简入口 `defineScene`。
+  - **底层透明兜底长片瓶颈**：[webgl.ts](../packages/core/src/lib/webgl.ts) 升级为共享 WebGL2 上下文池（`createShaderLayer` 无论写多少个 Shader 只占 1 个 WebGL2 上下文，且支持 `renderTo(null)` 离屏 2D 快照多 Pass 串联）；[defineScene.ts](../packages/core/src/runtime/defineScene.ts) 原生吸收可选 `audioTracks`（保留 30s 分块流式长音频、任意 Seek 与 `lib.audio` 自动分析）；工作台时间轴由分镜条切换为纯展示、零渲染约束的可选书签 `meta.markers`。
+  - **Skill & 文档瘦身同步**：升级 `SKILL.md` 至 `v1.6.0`，用 `references/scene-api.md` 替换旧 `scene-and-sequence-api.md`，重写 `long-form-production.md` 与 `docs/SCENE_CONTRACT.md` 并同步至本机全局 Skill 目录。
 
 ## Next Suggested Starting Point
 

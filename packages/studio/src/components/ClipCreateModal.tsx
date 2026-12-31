@@ -14,7 +14,7 @@ export const ClipCreateModal: React.FC = () => {
   const [id, setId] = useState('');
   const [name, setName] = useState('');
   const [projectId, setProjectId] = useState<string>('__common__');
-  const [template, setTemplate] = useState<'basic' | 'shader' | 'sequence'>('basic');
+  const [template, setTemplate] = useState<'basic' | 'shader'>('basic');
 
   const t = I18N[lang];
 
@@ -33,8 +33,7 @@ export const ClipCreateModal: React.FC = () => {
 
   const templateOptions = [
     { value: 'basic', label: lang === 'zh' ? 'Canvas 2D 基础动效' : 'Canvas 2D Motion' },
-    { value: 'shader', label: lang === 'zh' ? 'WebGL2 着色器动效' : 'WebGL2 GLSL Shader' },
-    { value: 'sequence', label: lang === 'zh' ? '多镜长片 Sequence' : 'Multi-Shot Sequence' }
+    { value: 'shader', label: lang === 'zh' ? 'WebGL2 着色器动效' : 'WebGL2 GLSL Shader' }
   ];
 
   const submit = () => {
@@ -96,7 +95,7 @@ export const ClipCreateModal: React.FC = () => {
           <StudioSelect
             value={template}
             options={templateOptions}
-            onChange={v => setTemplate(v as 'basic' | 'shader' | 'sequence')}
+            onChange={v => setTemplate(v as 'basic' | 'shader')}
             compact
           />
         </div>

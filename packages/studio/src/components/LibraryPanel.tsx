@@ -338,7 +338,6 @@ export const LibraryPanel: React.FC = () => {
             const hasLoop = Boolean(spec.meta.defaultLoop);
             const hasAudio =
               typeof spec.scheduleAudio === 'function' || typeof spec.scheduleAudioWindow === 'function';
-            const shotCount = spec.sequence?.shots?.length ?? 0;
             const proj = info.projectId ? projectMap.get(info.projectId) : null;
 
             return (
@@ -509,11 +508,6 @@ export const LibraryPanel: React.FC = () => {
                     {cat}
                   </span>
                   <span className="tabular-nums font-mono text-[#7c8296]">{durText}</span>
-                  {shotCount > 0 && (
-                    <span className="rounded border border-[#6366f1]/35 bg-[#6366f1]/15 px-1 py-0.5 font-mono text-[#a5b4fc]">
-                      {t.seqShotsBadge(shotCount)}
-                    </span>
-                  )}
                   {hasLoop && <Repeat className="h-3 w-3 text-[#6f7588]" />}
                   {hasAudio && <Volume2 className="h-3 w-3 text-[#6f7588]" />}
                 </div>

@@ -4,7 +4,7 @@
  *
  * Creative Essentials:
  *   node studio-cli.mjs health
- *   node studio-cli.mjs clip create <id> [--name "Title"] [--project <projId>] [--template basic|shader|sequence]
+ *   node studio-cli.mjs clip create <id> [--name "Title"] [--project <projId>] [--template basic|shader]
  *   node studio-cli.mjs snapshot [scopeKey] [--frames 6] [--times 0.5,2,4] [--single <t|playhead>] [--bg checker|dark]
  *   node studio-cli.mjs live                                (current playhead, active clip, params & runtime errors)
  *   node studio-cli.mjs audio analyze <asset://...|file>    (exact BPM, beats, ±16ms onsets, energy sections & silences)
@@ -210,7 +210,7 @@ async function cmdClips(positional, flags) {
   }
   if (sub === 'create') {
     const id = positional[2] || flags.id;
-    if (!id) outJson({ ok: false, error: 'Missing clip id. Usage: clip create <id> [--project <projId>] [--template basic|shader|sequence]' }, 2);
+    if (!id) outJson({ ok: false, error: 'Missing clip id. Usage: clip create <id> [--project <projId>] [--template basic|shader]' }, 2);
     const projectId = flags.project && flags.project !== 'common' ? flags.project : null;
     const data = await apiJson('/api/clips', {
       method: 'POST',
@@ -219,7 +219,7 @@ async function cmdClips(positional, flags) {
         id,
         name: flags.name || id,
         projectId,
-        template: flags.template || 'basic'
+        template: flags.template === 'shader' ? 'shader' : 'basic'
       })
     });
     const clip = data.clip;

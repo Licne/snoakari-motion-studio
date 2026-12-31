@@ -47,8 +47,8 @@ function checkClipsInDir(clipsDir, scopeLabel) {
 
     if (tsEntry) {
       const content = fs.readFileSync(tsEntry, 'utf8');
-      if (!content.includes('export default') && !content.includes('defineScene') && !content.includes('defineSequence')) {
-        console.warn(`[scene:check] WARN: ${scopeLabel}/${entry.name}/${path.basename(tsEntry)} should export default defineScene(...) or defineSequence(...)`);
+      if (!content.includes('export default') && !content.includes('defineScene')) {
+        console.warn(`[scene:check] WARN: ${scopeLabel}/${entry.name}/${path.basename(tsEntry)} should export default defineScene(...)`);
       }
       if (tsEntry.endsWith('.js') || tsEntry.endsWith('.mjs')) {
         try {

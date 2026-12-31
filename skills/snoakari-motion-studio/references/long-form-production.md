@@ -1,95 +1,82 @@
-# Long-Form Production Guide (10–60 Min Sequences, SRT & Audio Reactivity)
+# Long-Form Production Guide (Pure `defineScene`, Audio Tracks, Beats & SRT)
 
-Use `defineSequence(...)` whenever a project exceeds ~30 seconds, has 3+ distinct visual chapters/shots, or pairs long voiceover/BGM/SRT tracks with modular WebGL2/Canvas shots.
+SnoAkari Motion Studio never forces a rigid storyboard or transition framework onto long films. Use the exact same pure **`defineScene`** engine for 30-second PVs, 3-minute music videos, or 30-minute explainers—and organize your scenes, camera moves, morphs, and transitions freely in plain TypeScript modules.
 
 ---
 
-## 1. Recommended Modular Folder Layout
+## 1. Free Modular Code Organization (Zero Framework Lock-In)
+
+Split complex films into ordinary `.ts` / `.glsl` modules however best fits the piece:
 
 ```text
 workspace/projects/<project-id>/clips/<clip-id>/
-├── index.ts              # defineSequence({ meta, schema, audioTracks, subtitles, shots, renderOverlay })
-├── shots/
-│   ├── 01-intro.ts       # Export ShotModule
-│   ├── 02-chapter.ts     # Export ShotModule (isolated WebGLResourceScope!)
-│   └── 03-outro.ts
+├── index.ts              # defineScene({ meta, schema, audioTracks, prepareFrame, render })
 ├── shaders/
-│   └── bg-flow.glsl      # Imported via '?raw'
+│   ├── opening.glsl      # Imported via '?raw'
+│   └── finale.glsl
+├── chapters/             # Plain TS functions you call however you like—shared cameras,
+│   ├── act1.ts           # continuous morphs, custom GLSL/Canvas transitions, or hard cuts!
+│   └── act2.ts
 └── shared/
-    ├── palette.ts        # Shared visual tokens & helpers
-    └── subtitles-hud.ts  # Reusable overlay renderer for renderOverlay
+    ├── camera.ts         # Shared 2D/3D camera, palette, typography, or particle system
+    └── timing.ts         # Beat/onset timestamps from `studio-cli audio analyze`
 ```
 
-Editing any `shots/*.ts` or `shaders/*.glsl` triggers **in-place Vite HMR**—your playhead `t` and Inspector parameters stay right where you left them!
+Editing any sub-file triggers **in-place Vite HMR**—your playhead `t` and Inspector parameters stay right where you left them.
 
 ---
 
-## 2. Why Lazy Shot Isolation Matters for 60-Minute Videos
+## 2. Unlimited Shaders on One Shared WebGL2 Context
 
-Browsers cap simultaneous active WebGL contexts (~16). Inside `defineSequence`:
-- **Preview mode**: Only shots intersecting `[t - 1.5s, t + 1.5s]` stay mounted (typically 1–2 shots).
-- **Offline export mode**: Eviction tightens to `[t - 0.05s, t + 0.1s]` so finished shots call `dispose()` and `shotScope.disposeAll()` immediately as frames advance.
-- **Rule**: Inside a `ShotModule`, always create shaders via the `lib` passed to that shot (`lib.createShaderLayer` / `lib.createWebGLLayer`), never store WebGL layers in top-level file globals that outlive `shot.dispose()`.
-
----
-
-## 3. Aligning Shots to Voiceover & SRT Subtitles
-
-1. Upload the voiceover `.wav`/`.mp3` and `.srt` into the Asset Vault via `studio-cli.mjs upload`.
-2. Bind them in `audioTracks` and `subtitles` (either fixed `asset://<id>` or `param:vo` / `param:srt`).
-3. Render synchronized subtitles cleanly in `renderOverlay` so subtitles persist smoothly across shot cuts and transitions:
-
-```ts
-renderOverlay(ctx, t, _duration, params, lib) {
-  const active = lib.subtitles.getActiveCue(String(params.srt || ''), t);
-  if (!active) return;
-
-  const { cue, localTime, progress } = active;
-  const alpha = lib.clamp(lib.invLerp(0, 0.12, localTime) * lib.invLerp(1, 0.92, progress), 0, 1);
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  const fontSize = lib.fitFontSize(ctx, cue.text, lib.width * 0.78, 44 * lib.scaleRef, 22 * lib.scaleRef, sz => `600 ${sz}px "PingFang SC", sans-serif`);
-  const lines = lib.wrapText(ctx, cue.text, lib.width * 0.78);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffffff';
-  lines.forEach((line, idx) => {
-    ctx.fillText(line, lib.width * 0.5, lib.height * 0.86 + idx * fontSize * 1.3);
-  });
-  ctx.restore();
-}
-```
-
-If you have inline SRT text at authoring time, you can also derive exact shot boundaries from `parseSrt(raw)` + `findSubtitleAnchor(cues, 'Chapter 2')`!
+Browsers cap simultaneous active WebGL contexts (~16), not shader programs:
+- `lib.createShaderLayer(fragSrc, { key })` automatically **pools all fragment shaders onto a single shared WebGL2 context** (per attribute profile) and resets GL state between passes.
+- Writing 10, 30, or 60 shaders in a long film still consumes only **1 WebGL2 context**—zero context-loss black screens and zero boilerplate disposal logic.
+- Need a custom two-scene transition (e.g. spatial tear, radial zoom blur, fluid dissolve)? Render pass A to an offscreen 2D canvas (or `shaderA.renderTo(null, ...)`) and pass B to another, then pass both canvases directly as `sampler2D` uniforms into your transition shader or composite them on Canvas 2D!
+- Only use `lib.createWebGLLayer()` when you explicitly need a dedicated raw WebGL2 context (e.g. stateful 3D depth rendering), and keep dedicated contexts well under ~8.
 
 ---
 
-## 4. Deterministic Beat & Audio-Reactive Visuals (`lib.audio`)
+## 3. Long Audio, 30s Chunked Export & Exact Beat Choreography
 
-Never use live `AnalyserNode` (it is non-deterministic and breaks offline frame-by-frame export).
-Instead, mark your BGM/voiceover track with `analyze: true` (or add its `asset://<id>` to `meta.audioAnalysisSources`):
-
-```ts
-const a = lib.audio.sample(shot.globalTime, 'bgm');
-// a.rms, a.peak, a.bass, a.mid, a.treble, a.flux (all normalized 0..1)
-// a.bands: 32 log-spaced frequency bands (0..1)
-const pulse = 1 + a.bass * 0.15 + a.flux * 0.08;
-```
-
-- Every value is computed offline on a 60Hz grid and linearly interpolated at `t`, guaranteeing **bit-identical** motion across preview scrubbing, 24/30/60fps MP4/WebM/ProRes export, and PNG sequences.
-- For **frame-accurate beat cuts or voiceover chapter transitions**, run `studio-cli.mjs audio analyze <asset://...>` before authoring `shots` so you have exact ±16ms `onsets`, `beats`, `sections`, and `speechSegments`/`silences` timestamps (if your model supports direct audio listening, listen for lyrics/mood and use `audio analyze` as the precision ruler).
-
----
-
-## 5. Audio Chunking & Live Seek Behavior
-
-- Sequences automatically expose `scheduleAudioWindow`:
-  - **Live playback (>120s)**: Seeking to minute 27:30 immediately plays only the intersecting tracks/shots at 27:30 without allocating a giant full-length PCM buffer.
-  - **Offline export (>60s)**: Audio renders in **30-second chunks** (~11 MB peak RAM) and streams straight to disk via `mediabunny` `StreamTarget`.
-- When implementing per-shot `scheduleAudio(audioCtx, dest, shotStartInCtx, shotDuration, params, sfx, winStart, winEnd)`, schedule events relative to `shotStartInCtx` and guard against negative start times (`const when = shotStartInCtx + localOffset; if (when >= 0) ...`).
+1. Import real BGM / voiceover via `studio-cli.mjs upload "<file>" --project <proj-id>`.
+2. **Get exact ±16ms timing before writing choreography** (if your model can listen to audio directly, listen for emotion/lyrics/mood and pair it with `audio analyze` as your frame-accurate ruler):
+   ```bash
+   node "<skill-dir>/scripts/studio-cli.mjs" audio analyze asset://project/<proj-id>/<aud-id>
+   ```
+   Use the returned `bpm`, `beats`, `onsets` (`kick`/`accent`), `sections`, and `speechSegments`/`silences` to anchor camera hits, morphs, and chapter shifts to the exact frame.
+3. Declare `audioTracks` directly on `defineScene(...)`:
+   ```ts
+   audioTracks: [
+     { id: 'bgm', source: 'param:bgm', gain: 0.85, fadeIn: 1.0, fadeOut: 2.5, analyze: true, analysisKey: 'bgm' },
+     { id: 'vo', source: 'asset://project/demo/aud_vo', start: 1.2, gain: 1.0 }
+   ]
+   ```
+   - **Live preview (>120s)** automatically uses windowed scheduling so seeking to minute 27:30 plays immediately without allocating a huge full-length PCM buffer.
+   - **Offline export (>60s)** renders audio in **30-second chunks** (~11 MB peak RAM) streamed directly to disk.
+   - **Deterministic audio reactivity (`lib.audio`)**: call `lib.audio.sample(t, 'bgm')` inside `render()` for 60Hz offline-interpolated `rms`, `peak`, `bass`, `mid`, `treble`, `flux`, and 32-band `bands`—bit-identical across scrubbing and offline export. Never use live `AnalyserNode`.
 
 ---
 
-## 6. Stage Reference Backdrop vs. `type: 'video'` Parameter
+## 4. SRT Subtitles & Optional Timeline Markers
 
-- **Stage Reference Backdrop** (toolbar `参考底片` / `Backdrop`): Use when creating transparent overlays/lower-thirds/HUDs aligned over a user's footage—excluded from export by default so exported WebM Alpha / ProRes 4444 stays transparent; user can check「合并导出 / Composite into Export」when they want a baked single-file render.
-- **`type: 'video'` Schema Field**: Use when the scene itself transforms, masks, grades, splits, or shades the video via Canvas 2D or WebGL2 shaders.
+- **SRT / VTT Subtitles**: Load in `prepareFrame` (`await lib.subtitles.ensureSubtitles(ref)`) and query in `render()` via `lib.subtitles.getActiveCue(ref, t)` (`{ cue, localTime, progress }`), or derive section anchors via `parseSrt(raw)` + `findSubtitleAnchor(cues, 'Chapter 2')`.
+- **Optional Timeline Jump Markers**: Add `meta.markers` purely for human review convenience on the Studio scrubber (zero impact on rendering):
+  ```ts
+  meta: {
+    id: 'my-film',
+    name: { en: 'My Film', zh: '我的长片' },
+    defaultDuration: 60,
+    markers: [
+      { time: 0, label: { en: 'Intro', zh: '开场' } },
+      { time: 16.5, label: { en: 'Build', zh: '推进' } },
+      { time: 38.0, label: { en: 'Climax', zh: '高潮' } }
+    ]
+  }
+  ```
+
+---
+
+## 5. Stage Reference Backdrop vs. `type: 'video'` Parameter
+
+- **Stage Reference Backdrop** (toolbar `参考底片` / `Backdrop`): Use for transparent overlays/lower-thirds/HUDs aligned over footage—excluded from export by default so WebM Alpha / ProRes 4444 stays transparent; check「合并导出 / Composite into Export」when baking a single file.
+- **`type: 'video'` Schema Field**: Use when the clip itself transforms, masks, grades, splits, or shades video footage via Canvas 2D or WebGL2 shaders (call `await lib.prepareVideoFrame(ref, videoTime, opts)` inside `prepareFrame` whenever video time differs from global `t`).

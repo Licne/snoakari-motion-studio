@@ -100,7 +100,7 @@ export const StageArea: React.FC = () => {
   const scrubberWrapRef = useRef<HTMLDivElement | null>(null);
   const timeReadoutRef = useRef<HTMLSpanElement | null>(null);
   const renderMsRef = useRef<HTMLSpanElement | null>(null);
-  const shotReadoutRef = useRef<HTMLSpanElement | null>(null);
+  const markerReadoutRef = useRef<HTMLSpanElement | null>(null);
   const resumeAfterScrubRef = useRef(false);
   const isScrubbingRef = useRef(false);
   const panDragRef = useRef<{ active: boolean; sx: number; sy: number; ox: number; oy: number }>({
@@ -117,7 +117,13 @@ export const StageArea: React.FC = () => {
   const activeRec = findLoadedClip(scenes, activeKey);
   const activeSpec = activeRec?.spec ?? null;
   const activeTitle = activeSpec ? tLabel(activeSpec.meta.name, lang) || activeRec?.info.id : '—';
-  const sequenceShots = activeSpec?.sequence?.shots ?? [];
+  const timelineMarkers = React.useMemo(() => {
+    const raw = activeSpec?.meta.markers;
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    return [...raw]
+      .filter(m => m && Number.isFinite(m.time))
+      .sort((a, b) => a.time - b.time);
+  }, [activeSpec]);
   const isMuted = !sfxEnabled || sfxVolume <= 0.001;
   const effectiveVolPct = isMuted ? 0 : Math.round(sfxVolume * 100);
 
@@ -197,22 +203,22 @@ export const StageArea: React.FC = () => {
       if (renderMsRef.current) {
         renderMsRef.current.textContent = lastRenderMs > 0 ? `${lastRenderMs.toFixed(1)}ms` : '';
       }
-      if (shotReadoutRef.current) {
-        if (sequenceShots.length > 0) {
-          const hit =
-            sequenceShots.find((sh, idx) =>
-              idx === sequenceShots.length - 1
-                ? currentTime >= sh.start && currentTime <= sh.end + 0.01
-                : currentTime >= sh.start && currentTime < sh.end
-            ) ?? sequenceShots[0];
-          const label = tLabel(hit.name, lang) || hit.id;
-          shotReadoutRef.current.textContent = `[${hit.index + 1}/${sequenceShots.length}] ${label}`;
+      if (markerReadoutRef.current) {
+        if (timelineMarkers.length > 0) {
+          let activeIdx = 0;
+          for (let i = 0; i < timelineMarkers.length; i++) {
+            if (currentTime + 0.01 >= timelineMarkers[i].time) activeIdx = i;
+            else break;
+          }
+          const mk = timelineMarkers[activeIdx];
+          const label = tLabel(mk.label, lang);
+          markerReadoutRef.current.textContent = label ? `[${activeIdx + 1}/${timelineMarkers.length}] ${label}` : '';
         } else {
-          shotReadoutRef.current.textContent = '';
+          markerReadoutRef.current.textContent = '';
         }
       }
     });
-  }, [sequenceShots, lang]);
+  }, [timelineMarkers, lang]);
 
   // Fit canvas wrapper inside stage viewport
   useEffect(() => {
@@ -757,9 +763,9 @@ export const StageArea: React.FC = () => {
             </div>
 
             <div className="flex min-w-0 items-center gap-2">
-              {sequenceShots.length > 0 && (
+              {timelineMarkers.length > 0 && (
                 <span
-                  ref={shotReadoutRef}
+                  ref={markerReadoutRef}
                   className="max-w-[14rem] truncate rounded border border-[#6366f1]/35 bg-[#6366f1]/15 px-1.5 py-0.2 font-mono text-[0.6875rem] text-[#a5b4fc]"
                 />
               )}
@@ -767,25 +773,28 @@ export const StageArea: React.FC = () => {
             </div>
           </div>
 
-          {sequenceShots.length > 0 && duration > 0 && (
+          {timelineMarkers.length > 0 && duration > 0 && (
             <div className="relative h-4 overflow-hidden rounded border border-[#252832] bg-[#0c0d10]">
-              {sequenceShots.map(sh => {
-                const leftPct = Math.min(100, Math.max(0, (sh.start / duration) * 100));
-                const widthPct = Math.min(100 - leftPct, Math.max(1.2, (sh.duration / duration) * 100));
-                const label = tLabel(sh.name, lang) || sh.id;
+              {timelineMarkers.map((mk, idx) => {
+                const start = Math.max(0, Math.min(duration, mk.time));
+                const nextTime = idx + 1 < timelineMarkers.length ? Math.min(duration, timelineMarkers[idx + 1].time) : duration;
+                const span = Math.max(0.05, nextTime - start);
+                const leftPct = Math.min(100, Math.max(0, (start / duration) * 100));
+                const widthPct = Math.min(100 - leftPct, Math.max(1.2, (span / duration) * 100));
+                const label = tLabel(mk.label, lang) || `${start.toFixed(1)}s`;
                 return (
                   <button
-                    key={sh.id}
+                    key={`${mk.time}-${idx}`}
                     type="button"
                     disabled={isExporting}
                     style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                    title={`#${sh.index + 1} ${label} (${sh.start.toFixed(2)}s – ${sh.end.toFixed(2)}s)`}
+                    title={`#${idx + 1} ${label} (${start.toFixed(2)}s)`}
                     onClick={() => {
                       studioEngine.pause();
-                      studioEngine.seekTo(sh.start);
+                      studioEngine.seekTo(start);
                     }}
                     className={`absolute inset-y-0 truncate border-r border-[#0b0c0f] px-1.5 text-left text-[0.6875rem] text-[#e2e6f5] transition hover:bg-[#6366f1]/50 disabled:opacity-45 ${
-                      sh.index % 2 === 1 ? 'bg-[#818cf8]/20' : 'bg-[#6366f1]/28'
+                      idx % 2 === 1 ? 'bg-[#818cf8]/20' : 'bg-[#6366f1]/28'
                     }`}
                   >
                     {label}
