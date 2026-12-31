@@ -21,6 +21,7 @@ import {
   type ExportQualityPreset,
   type ExportScale,
   type Mp4Codec,
+  type SceneDiagnosticError,
   type SceneEntryInfo,
   type SceneParams,
   type SceneSpec,
@@ -40,10 +41,12 @@ export interface LoadedSceneRecord {
 export interface TimelineSnapshot {
   currentTime: number;
   duration: number;
+  lastRenderMs: number;
 }
 
 type TimelineListener = (snap: TimelineSnapshot) => void;
 type PlayingChangeListener = (playing: boolean) => void;
+type DiagnosticListener = (err: SceneDiagnosticError) => void;
 
 export interface ExportSettingsSnapshot {
   mp4Codec: Mp4Codec;
@@ -100,9 +103,11 @@ export class StudioEngineController {
   private exportAbort: AbortController | null = null;
   private rafId: number | null = null;
   private renderCountForDiag = 0;
+  private lastRenderMs = 0;
 
   private timelineListeners = new Set<TimelineListener>();
   private playingListeners = new Set<PlayingChangeListener>();
+  private diagnosticListeners = new Set<DiagnosticListener>();
   private loadedFonts = new Set<string>();
 
   constructor(bridge?: StudioBridge) {
@@ -121,6 +126,9 @@ export class StudioEngineController {
     this.video.onFrameReady(() => this.markDirty());
     this.subtitles.onSubtitleLoaded(() => this.markDirty());
     this.audioAnalysis.onAnalysisReady(() => this.markDirty());
+    this.host.onError(err => {
+      for (const cb of this.diagnosticListeners) cb(err);
+    });
   }
 
   bindStateAccessor(accessor: EngineStateAccessor): void {
@@ -142,7 +150,7 @@ export class StudioEngineController {
 
   subscribeTimeline(cb: TimelineListener): () => void {
     this.timelineListeners.add(cb);
-    cb({ currentTime: this.currentTime, duration: this.accessor?.getDuration() ?? 5 });
+    cb({ currentTime: this.currentTime, duration: this.accessor?.getDuration() ?? 5, lastRenderMs: this.lastRenderMs });
     return () => this.timelineListeners.delete(cb);
   }
 
@@ -151,9 +159,14 @@ export class StudioEngineController {
     return () => this.playingListeners.delete(cb);
   }
 
+  subscribeDiagnostics(cb: DiagnosticListener): () => void {
+    this.diagnosticListeners.add(cb);
+    return () => this.diagnosticListeners.delete(cb);
+  }
+
   private emitTimeline(): void {
     const duration = this.accessor?.getDuration() ?? 5;
-    const snap = { currentTime: clamp(this.currentTime, 0, duration), duration };
+    const snap = { currentTime: clamp(this.currentTime, 0, duration), duration, lastRenderMs: this.lastRenderMs };
     for (const cb of this.timelineListeners) cb(snap);
   }
 
@@ -255,6 +268,7 @@ export class StudioEngineController {
   renderCurrentFrameSync(): void {
     if (!this.canvas || !this.ctx || !this.accessor) return;
     const { width, height } = this.accessor.getLogicalSize();
+    const t0 = performance.now();
     this.host.renderFrameSync({
       canvas: this.canvas,
       ctx: this.ctx,
@@ -267,6 +281,7 @@ export class StudioEngineController {
       backdrop: this.accessor.getBackdrop(),
       isExport: this.isExporting
     });
+    this.lastRenderMs = performance.now() - t0;
     this.renderCountForDiag++;
   }
 
@@ -423,6 +438,12 @@ export class StudioEngineController {
     this.currentTime = clamp(t, 0, duration);
     this.markDirty();
     this.emitTimeline();
+  }
+
+  stepFrames(deltaFrames: number, fps = 60): void {
+    this.pause();
+    const stepSec = deltaFrames / Math.max(1, fps);
+    this.seekTo(this.currentTime + stepSec);
   }
 
   clampCurrentTimeToDuration(duration: number): void {

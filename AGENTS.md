@@ -8,16 +8,17 @@
   - **严禁**引入 React/Vue 或 Node.js 内置模块，保持 0 UI / 0 Node 依赖（确保 Web 与未来桌面壳 100% 复用）。
 - **`packages/server` (`@snoakari/server`)**：Node + Hono 本地工作区服务（场景发现、去重素材库、预设持久化、流式导出与 FFmpeg ProRes 管道）。
   - 所有磁盘访问必须经 `assertInsideDir()` 严格限制在 `workspace/` 内。
-- **`packages/studio` (`@snoakari/studio`)**：React + TypeScript + Vite + Zustand 工作台外壳。
-  - 所有持久化/素材/导出交互必须经 `StudioBridge` 抽象层；**严禁**退回 `localStorage` 存素材/预设。
+- **`packages/studio` (`@snoakari/studio`)**：React 19 + TypeScript + Vite + Zustand + Tailwind CSS v4 + Radix UI + Lucide 工作台外壳。
+  - 所有持久化/资源/项目/导出交互必须经 `StudioBridge` 抽象层；**严禁**退回 `localStorage` 存资源/预设。
   - **严禁**将 60fps `currentTime` 塞入 React state；保持 `controller.ts` 的 **Dirty-Flag 按需渲染**（暂停态 0 帧空转）与时间轴瞬态订阅。
-- **`workspace/scenes/`**：AI 创作场景层，保持原生 Canvas 2D / WebGL2 / Web Audio 零框架束缚，并维持对旧版单文件 `scene.js` 100% 向后兼容。
+- **核心北极星原则（不可动摇）**：最大化释放 AI 自身的绘制代码与审美能力——`defineScene` / `defineSequence` 保持极致精简，不强迫 AI 手动维护项目配置或资源路径；项目/片段/双层资源规划复杂度由 Server + `studio-cli` + Studio UI 吸收。
+- **`workspace/projects/` & `workspace/common/`**：对称模块化存储（项目内含 `clips/<id>/.studio/` 与专属 `resources/`；公共区放未归属片段与全局复用资源）；AI 创作片段保持原生 Canvas 2D / WebGL2 / Web Audio 零框架束缚。
 - **导出底线**：坚持 GPU Alpha 拆分、WebCodecs 硬件优先、流式写盘、`MessageChannel`/Worker 防后台降频与 `t = 0` 音画精确对齐；严禁退回 CPU `getImageData` 像素循环或浏览器 Blob 全量下载。
 
 ## 2. 工程、安全与版本约定
 
 - **包管理器**：统一使用原生 **`npm`**（`npm workspaces`），禁止引入 `pnpm-lock.yaml` / `yarn.lock`；升级版本后记得运行 `npm install --package-lock-only` 同步锁文件。
-- **隐私与用户数据隔离**：`.local/`、`workspace/scenes/*`（内置 `demo-snoakari/` 除外）、`workspace/assets/*`、`workspace/presets/*`、`workspace/exports/*`、`workspace/state.json` 均被 `.gitignore` 忽略，**绝不要** `git add -f` 将用户的私人场景、素材、导出文件或本机记忆提交进仓库。
+- **隐私与用户数据隔离**：`.local/`、`workspace/projects/*`、`workspace/common/clips/*`（内置 `demo-snoakari/` 源码除外，其 `.studio/` 仍被忽略）、`workspace/common/resources/*`、`workspace/exports/*`、`workspace/state.json` 均被 `.gitignore` 忽略，**绝不要** `git add -f` 将用户的私人项目、片段、资源、导出文件或本机记忆提交进仓库。
 - **SemVer**：`docs:` / `chore:` / `ci:` 不升版本；修 Bug 升 Patch；兼容新功能升 Minor；破坏契约升 Major。
 
 ## 3. 交付前必跑校验

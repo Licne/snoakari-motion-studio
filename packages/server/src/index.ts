@@ -6,13 +6,22 @@ import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
 import { serve } from '@hono/node-server';
 import chokidar from 'chokidar';
-import { assertInsideDir, resolveWorkspacePaths } from './paths.js';
-import { scanScenes } from './scenes.js';
-import { AssetStore, type AssetKind } from './assets.js';
+import { assertInsideDir, getClipDir, resolveWorkspacePaths } from './paths.js';
+import { ProjectStore, type CreateProjectInput, type UpdateProjectPatch } from './projects.js';
+import {
+  createClip,
+  deleteClip,
+  moveClip,
+  promoteProjectAssetToCommon,
+  scanScenes
+} from './scenes.js';
+import { AssetStore, type AssetKind, type AssetRecord } from './assets.js';
 import { PresetAndStateStore, type PresetEntry, type SceneMemory } from './presets.js';
+import { exportModularPack, importModularPack, type PackExportOptions } from './packs.js';
 import { ExportJobManager, revealPathInOsExplorer, type ExportFormat } from './exports.js';
 
 const paths = resolveWorkspacePaths();
+const projectStore = new ProjectStore(paths);
 const assetStore = new AssetStore(paths);
 const presetStore = new PresetAndStateStore(paths);
 const exportManager = new ExportJobManager(paths);
@@ -20,40 +29,66 @@ const exportManager = new ExportJobManager(paths);
 const app = new Hono();
 app.use('/api/*', cors());
 
-// SSE listeners for workspace scene changes (useful in non-Vite / external agent workflows)
+// ---------------------------------------------------------------------------
+// SSE Live Workspace Sync (used by both Studio UI and external AI CLI flows)
+// ---------------------------------------------------------------------------
 type SseSender = (event: string, data: Record<string, unknown>) => void;
 const sseClients = new Set<SseSender>();
 
-const watcher = chokidar.watch(paths.scenes, {
+function broadcastWorkspaceEvent(event: string, data: Record<string, unknown>): void {
+  for (const send of sseClients) {
+    send(event, { ...data, ts: Date.now() });
+  }
+}
+
+const watcher = chokidar.watch([paths.commonClips, paths.projects], {
   ignoreInitial: true,
-  depth: 4,
-  ignored: /(^|[\/\\])\../
+  depth: 5,
+  ignored: (p: string) => {
+    const norm = p.replace(/\\/g, '/');
+    return (
+      norm.includes('/.studio/') ||
+      norm.endsWith('/.studio') ||
+      norm.includes('/resources/') ||
+      norm.endsWith('/resources') ||
+      norm.includes('/thumbs/') ||
+      norm.includes('/node_modules/')
+    );
+  }
 });
 
 let watchTimer: NodeJS.Timeout | null = null;
-const broadcastSceneEvent = (eventType: string, changedPath: string) => {
-  const rel = path.relative(paths.scenes, changedPath).replace(/\\/g, '/');
+const scheduleWatchBroadcast = (eventType: string, changedPath: string) => {
+  const rel = path.relative(paths.root, changedPath).replace(/\\/g, '/');
   if (watchTimer) clearTimeout(watchTimer);
   watchTimer = setTimeout(() => {
     watchTimer = null;
-    for (const send of sseClients) {
-      send('scenes-changed', { type: eventType, file: rel, ts: Date.now() });
-    }
+    broadcastWorkspaceEvent('scenes-changed', { type: eventType, file: rel });
+    broadcastWorkspaceEvent('workspace-changed', { reason: 'fs', type: eventType, file: rel });
   }, 120);
 };
 
-watcher.on('add', p => broadcastSceneEvent('add', p));
-watcher.on('unlink', p => broadcastSceneEvent('unlink', p));
-watcher.on('change', p => broadcastSceneEvent('change', p));
+watcher.on('add', p => scheduleWatchBroadcast('add', p));
+watcher.on('unlink', p => scheduleWatchBroadcast('unlink', p));
+watcher.on('addDir', p => scheduleWatchBroadcast('addDir', p));
+watcher.on('unlinkDir', p => scheduleWatchBroadcast('unlinkDir', p));
+
+function listAllClips() {
+  return scanScenes(paths, projectStore.list());
+}
 
 // ---------------------------------------------------------------------------
-// Health & Events
+// Health, Capabilities & SSE Events
 // ---------------------------------------------------------------------------
 app.get('/api/health', c => {
+  const projects = projectStore.list();
+  const clips = scanScenes(paths, projects);
   return c.json({
     ok: true,
     workspace: paths.root,
-    scenesCount: scanScenes(paths).length,
+    projectsCount: projects.length,
+    scenesCount: clips.length,
+    clipsCount: clips.length,
     capabilities: exportManager.getCapabilities()
   });
 });
@@ -86,26 +121,149 @@ app.get('/api/events', c => {
 });
 
 // ---------------------------------------------------------------------------
-// Scenes Discovery + Legacy Raw Script Serving
+// Projects API
 // ---------------------------------------------------------------------------
-app.get('/api/scenes', c => {
-  return c.json({ scenes: scanScenes(paths) });
+app.get('/api/projects', c => {
+  return c.json({ projects: projectStore.list() });
 });
 
-app.get('/api/scenes/raw/*', c => {
-  const rawSuffix = c.req.path.slice('/api/scenes/raw/'.length);
-  const decoded = rawSuffix
-    .split('/')
-    .map(seg => decodeURIComponent(seg))
-    .join(path.sep);
+app.post('/api/projects', async c => {
+  try {
+    const body = (await c.req.json()) as CreateProjectInput;
+    const project = projectStore.create(body);
+    broadcastWorkspaceEvent('workspace-changed', { reason: 'project-created', projectId: project.id });
+    return c.json({ project }, 201);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.patch('/api/projects/:projectId', async c => {
+  try {
+    const body = (await c.req.json()) as UpdateProjectPatch;
+    const project = projectStore.update(c.req.param('projectId'), body || {});
+    broadcastWorkspaceEvent('workspace-changed', { reason: 'project-updated', projectId: project.id });
+    return c.json({ project });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.delete('/api/projects/:projectId', c => {
+  try {
+    const projectId = c.req.param('projectId');
+    const mode = c.req.query('mode') === 'delete-all' ? 'delete-all' : 'move-to-common';
+    if (!projectStore.get(projectId)) {
+      return c.json({ error: `Project not found: ${projectId}` }, 404);
+    }
+
+    if (mode === 'move-to-common') {
+      const clips = listAllClips().filter(cl => cl.projectId === projectId);
+      for (const clip of clips) {
+        moveClip(paths, assetStore, presetStore, clip.scopeKey, null);
+      }
+    }
+    projectStore.removeFolder(projectId);
+    broadcastWorkspaceEvent('workspace-changed', { reason: 'project-deleted', projectId, mode });
+    return c.json({ ok: true });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Clips (Scenes) Discovery, Atomic Create/Move/Delete & Legacy Raw Serving
+// ---------------------------------------------------------------------------
+app.get('/api/scenes', c => {
+  const projectFilter = c.req.query('projectId');
+  let clips = listAllClips();
+  if (projectFilter === 'common') {
+    clips = clips.filter(cl => cl.projectId === null);
+  } else if (projectFilter) {
+    clips = clips.filter(cl => cl.projectId === projectFilter);
+  }
+  return c.json({ scenes: clips, clips });
+});
+
+app.get('/api/clips', c => {
+  const projectFilter = c.req.query('projectId');
+  let clips = listAllClips();
+  if (projectFilter === 'common') {
+    clips = clips.filter(cl => cl.projectId === null);
+  } else if (projectFilter) {
+    clips = clips.filter(cl => cl.projectId === projectFilter);
+  }
+  return c.json({ clips, scenes: clips });
+});
+
+app.post('/api/clips', async c => {
+  try {
+    const body = (await c.req.json()) as {
+      id: string;
+      name?: string;
+      projectId?: string | null;
+      template?: 'basic' | 'shader' | 'sequence';
+    };
+    if (!body?.id) return c.json({ error: 'Missing clip id' }, 400);
+    if (body.projectId && body.projectId !== 'common' && !projectStore.get(body.projectId)) {
+      return c.json({ error: `Project not found: ${body.projectId}` }, 404);
+    }
+    const entry = createClip(paths, body);
+    broadcastWorkspaceEvent('workspace-changed', { reason: 'clip-created', scopeKey: entry.scopeKey });
+    return c.json({ clip: entry, scene: entry }, 201);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post('/api/clips/move', async c => {
+  try {
+    const body = (await c.req.json()) as { scopeKey: string; targetProjectId: string | null };
+    if (!body?.scopeKey) return c.json({ error: 'Missing scopeKey' }, 400);
+    const target = body.targetProjectId && body.targetProjectId !== 'common' ? body.targetProjectId : null;
+    if (target && !projectStore.get(target)) {
+      return c.json({ error: `Target project not found: ${target}` }, 404);
+    }
+    const result = moveClip(paths, assetStore, presetStore, body.scopeKey, target);
+    broadcastWorkspaceEvent('workspace-changed', {
+      reason: 'clip-moved',
+      from: body.scopeKey,
+      to: result.entry.scopeKey
+    });
+    return c.json(result);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.delete('/api/clips', c => {
+  try {
+    const scopeKey = c.req.query('scopeKey');
+    if (!scopeKey) return c.json({ error: 'Missing scopeKey' }, 400);
+    deleteClip(paths, scopeKey);
+    broadcastWorkspaceEvent('workspace-changed', { reason: 'clip-deleted', scopeKey });
+    return c.json({ ok: true });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+function serveLegacyClipFile(projectId: string | null, clipId: string, relSuffix: string) {
+  let clipDir: string;
   let target: string;
   try {
-    target = assertInsideDir(paths.scenes, path.join(paths.scenes, decoded));
+    clipDir = getClipDir(paths, projectId, clipId);
+    const decoded = relSuffix
+      .split('/')
+      .filter(Boolean)
+      .map(seg => decodeURIComponent(seg))
+      .join(path.sep);
+    target = assertInsideDir(clipDir, path.join(clipDir, decoded));
   } catch {
-    return c.json({ error: 'Forbidden path' }, 403);
+    return new Response(JSON.stringify({ error: 'Forbidden path' }), { status: 403 });
   }
   if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
-    return c.json({ error: 'Scene file not found' }, 404);
+    return new Response(JSON.stringify({ error: 'Clip file not found' }), { status: 404 });
   }
   const content = fs.readFileSync(target);
   const ext = path.extname(target).toLowerCase();
@@ -116,93 +274,69 @@ app.get('/api/scenes/raw/*', c => {
         ? 'application/json; charset=utf-8'
         : 'text/plain; charset=utf-8';
   return new Response(content, {
-    headers: {
-      'Content-Type': contentType,
-      'Cache-Control': 'no-store'
-    }
+    headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' }
   });
+}
+
+app.get('/api/clips/raw/common/:clipId/*', c => {
+  const clipId = c.req.param('clipId');
+  const prefix = `/api/clips/raw/common/${encodeURIComponent(clipId)}/`;
+  const idx = c.req.path.indexOf(prefix);
+  const suffix = idx >= 0 ? c.req.path.slice(idx + prefix.length) : '';
+  return serveLegacyClipFile(null, clipId, suffix);
+});
+
+app.get('/api/clips/raw/project/:projectId/:clipId/*', c => {
+  const projectId = c.req.param('projectId');
+  const clipId = c.req.param('clipId');
+  const prefix = `/api/clips/raw/project/${encodeURIComponent(projectId)}/${encodeURIComponent(clipId)}/`;
+  const idx = c.req.path.indexOf(prefix);
+  const suffix = idx >= 0 ? c.req.path.slice(idx + prefix.length) : '';
+  return serveLegacyClipFile(projectId, clipId, suffix);
 });
 
 // ---------------------------------------------------------------------------
-// Asset Vault (Images, Audio, Fonts, reserved Video)
+// Dual-Layer Resource Vault (Project-local + Common, Streaming Range 206)
 // ---------------------------------------------------------------------------
-app.get('/api/assets', c => {
-  const kind = c.req.query('kind');
-  return c.json({ assets: assetStore.list(kind) });
-});
-
-app.post('/api/assets', async c => {
-  try {
-    const form = await c.req.formData();
-    const file = form.get('file');
-    const kind = String(form.get('kind') || '') as AssetKind;
-    if (!(file instanceof File)) {
-      return c.json({ error: 'Missing file in form data' }, 400);
-    }
-
-    const buf = Buffer.from(await file.arrayBuffer());
-    const numOrUndef = (v: unknown) => {
-      if (v === null || v === undefined || v === '') return undefined;
-      const n = Number(v);
-      return Number.isFinite(n) ? n : undefined;
-    };
-
-    const boolOrUndef = (v: unknown) => {
-      if (v === 'true' || v === '1') return true;
-      if (v === 'false' || v === '0') return false;
-      return undefined;
-    };
-
-    const record = await assetStore.addFile({
-      buffer: buf,
-      originalName: file.name,
-      mime: file.type,
-      kind,
-      width: numOrUndef(form.get('width')),
-      height: numOrUndef(form.get('height')),
-      duration: numOrUndef(form.get('duration')),
-      fps: numOrUndef(form.get('fps')),
-      hasAudio: boolOrUndef(form.get('hasAudio')),
-      fontFamily: form.get('fontFamily') ? String(form.get('fontFamily')) : undefined
-    });
-    return c.json({ asset: record }, 201);
-  } catch (err) {
-    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+function streamAssetResponse(rec: AssetRecord | undefined, rangeHeader: string | undefined, headOnly: boolean): Response {
+  if (!rec) {
+    return headOnly
+      ? new Response(null, { status: 404 })
+      : new Response(JSON.stringify({ error: 'Resource not found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' }
+        });
   }
-});
 
-app.on('HEAD', '/api/assets/:id/raw', c => {
-  const rec = assetStore.getById(c.req.param('id'));
-  if (!rec) return c.body(null, 404);
   const filePath = assetStore.getFilePath(rec);
-  if (!fs.existsSync(filePath)) return c.body(null, 404);
-  const stat = fs.statSync(filePath);
-  return new Response(null, {
-    status: 200,
-    headers: {
-      'Content-Type': rec.mime,
-      'Content-Length': String(stat.size),
-      'Accept-Ranges': 'bytes',
-      'Cache-Control': 'public, max-age=31536000, immutable'
-    }
-  });
-});
-
-app.get('/api/assets/:id/raw', c => {
-  const rec = assetStore.getById(c.req.param('id'));
-  if (!rec) return c.json({ error: 'Asset not found' }, 404);
-  const filePath = assetStore.getFilePath(rec);
-  if (!fs.existsSync(filePath)) return c.json({ error: 'Asset file missing on disk' }, 404);
+  if (!fs.existsSync(filePath)) {
+    return headOnly
+      ? new Response(null, { status: 404 })
+      : new Response(JSON.stringify({ error: 'Resource file missing on disk' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' }
+        });
+  }
 
   const stat = fs.statSync(filePath);
-  const range = c.req.header('range');
-  if (range) {
-    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+  if (headOnly) {
+    return new Response(null, {
+      status: 200,
+      headers: {
+        'Content-Type': rec.mime,
+        'Content-Length': String(stat.size),
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'public, max-age=31536000, immutable'
+      }
+    });
+  }
+
+  if (rangeHeader) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
     if (match) {
       let start = match[1] ? Number(match[1]) : 0;
       let end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
       if (!match[1] && match[2]) {
-        // Suffix byte range: bytes=-N
         const suffixLen = Number(match[2]);
         start = Math.max(0, stat.size - suffixLen);
         end = stat.size - 1;
@@ -223,9 +357,7 @@ app.get('/api/assets/:id/raw', c => {
       }
       return new Response(null, {
         status: 416,
-        headers: {
-          'Content-Range': `bytes */${stat.size}`
-        }
+        headers: { 'Content-Range': `bytes */${stat.size}` }
       });
     }
   }
@@ -239,18 +371,156 @@ app.get('/api/assets/:id/raw', c => {
       'Cache-Control': 'public, max-age=31536000, immutable'
     }
   });
+}
+
+function serveAssetThumb(rec: AssetRecord | undefined): Response {
+  if (!rec) return new Response(null, { status: 404 });
+  const thumbPath = assetStore.getThumbPath(rec);
+  if (!thumbPath || !fs.existsSync(thumbPath)) return new Response(null, { status: 404 });
+  const ext = path.extname(thumbPath).toLowerCase();
+  return new Response(fs.readFileSync(thumbPath), {
+    headers: {
+      'Content-Type': ext === '.webp' ? 'image/webp' : 'image/png',
+      'Cache-Control': 'public, max-age=86400'
+    }
+  });
+}
+
+app.get('/api/assets', c => {
+  const scope = (c.req.query('scope') || 'all') as 'all' | 'common' | 'project';
+  const projectId = c.req.query('projectId') || undefined;
+  const kind = c.req.query('kind') || undefined;
+  const assets = assetStore.list({ scope, projectId, kind });
+  return c.json({ assets, resources: assets });
 });
 
+app.post('/api/assets', async c => {
+  try {
+    const form = await c.req.formData();
+    const file = form.get('file');
+    const kind = String(form.get('kind') || '') as AssetKind;
+    if (!(file instanceof File)) {
+      return c.json({ error: 'Missing file in form data' }, 400);
+    }
+
+    const rawProjectId = form.get('projectId') ? String(form.get('projectId')).trim() : '';
+    const projectId = rawProjectId && rawProjectId !== 'common' ? rawProjectId : null;
+    if (projectId && !projectStore.get(projectId)) {
+      return c.json({ error: `Project not found: ${projectId}` }, 404);
+    }
+
+    const numOrUndef = (v: unknown) => {
+      if (v === null || v === undefined || v === '') return undefined;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : undefined;
+    };
+    const boolOrUndef = (v: unknown) => {
+      if (v === 'true' || v === '1') return true;
+      if (v === 'false' || v === '0') return false;
+      return undefined;
+    };
+
+    const record = await assetStore.addFile({
+      file,
+      originalName: file.name,
+      mime: file.type,
+      kind,
+      projectId,
+      width: numOrUndef(form.get('width')),
+      height: numOrUndef(form.get('height')),
+      duration: numOrUndef(form.get('duration')),
+      fps: numOrUndef(form.get('fps')),
+      hasAudio: boolOrUndef(form.get('hasAudio')),
+      fontFamily: form.get('fontFamily') ? String(form.get('fontFamily')) : undefined,
+      thumbDataUrl: form.get('thumbDataUrl') ? String(form.get('thumbDataUrl')) : undefined
+    });
+    broadcastWorkspaceEvent('workspace-changed', {
+      reason: 'asset-uploaded',
+      ref: record.ref,
+      projectId: record.projectId || null
+    });
+    return c.json({ asset: record, resource: record }, 201);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post('/api/assets/promote', async c => {
+  try {
+    const body = (await c.req.json()) as { projectId: string; id: string };
+    if (!body?.projectId || !body?.id) {
+      return c.json({ error: 'Missing projectId or id' }, 400);
+    }
+    const result = promoteProjectAssetToCommon(paths, assetStore, body.projectId, body.id);
+    broadcastWorkspaceEvent('workspace-changed', {
+      reason: 'asset-promoted',
+      oldRef: result.oldRef,
+      newRef: result.newRef
+    });
+    return c.json(result);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+// Scoped Asset Raw + Thumb + Delete routes
+app.on('HEAD', '/api/assets/common/:id/raw', c =>
+  streamAssetResponse(assetStore.getByScopeAndId(null, c.req.param('id')), undefined, true)
+);
+app.get('/api/assets/common/:id/raw', c =>
+  streamAssetResponse(assetStore.getByScopeAndId(null, c.req.param('id')), c.req.header('range'), false)
+);
+app.get('/api/assets/common/:id/thumb', c =>
+  serveAssetThumb(assetStore.getByScopeAndId(null, c.req.param('id')))
+);
+app.delete('/api/assets/common/:id', c => {
+  const ok = assetStore.delete(c.req.param('id'), null);
+  broadcastWorkspaceEvent('workspace-changed', { reason: 'asset-deleted', scope: 'common', id: c.req.param('id') });
+  return c.json({ ok });
+});
+
+app.on('HEAD', '/api/assets/project/:projectId/:id/raw', c =>
+  streamAssetResponse(assetStore.getByScopeAndId(c.req.param('projectId'), c.req.param('id')), undefined, true)
+);
+app.get('/api/assets/project/:projectId/:id/raw', c =>
+  streamAssetResponse(
+    assetStore.getByScopeAndId(c.req.param('projectId'), c.req.param('id')),
+    c.req.header('range'),
+    false
+  )
+);
+app.get('/api/assets/project/:projectId/:id/thumb', c =>
+  serveAssetThumb(assetStore.getByScopeAndId(c.req.param('projectId'), c.req.param('id')))
+);
+app.delete('/api/assets/project/:projectId/:id', c => {
+  const ok = assetStore.delete(c.req.param('id'), c.req.param('projectId'));
+  broadcastWorkspaceEvent('workspace-changed', {
+    reason: 'asset-deleted',
+    scope: 'project',
+    projectId: c.req.param('projectId'),
+    id: c.req.param('id')
+  });
+  return c.json({ ok });
+});
+
+// Legacy flat asset routes -> resolve against common pool
+app.on('HEAD', '/api/assets/:id/raw', c =>
+  streamAssetResponse(assetStore.getByScopeAndId(null, c.req.param('id')), undefined, true)
+);
+app.get('/api/assets/:id/raw', c =>
+  streamAssetResponse(assetStore.getByScopeAndId(null, c.req.param('id')), c.req.header('range'), false)
+);
 app.delete('/api/assets/:id', c => {
-  const ok = assetStore.delete(c.req.param('id'));
+  const ok = assetStore.delete(c.req.param('id'), null);
+  broadcastWorkspaceEvent('workspace-changed', { reason: 'asset-deleted', scope: 'common', id: c.req.param('id') });
   return c.json({ ok });
 });
 
 // ---------------------------------------------------------------------------
-// Workspace State & Named Presets
+// Workspace State & Clip-Colocated Presets
 // ---------------------------------------------------------------------------
 app.get('/api/state', c => {
-  return c.json(presetStore.getWorkspaceState());
+  return c.json(presetStore.getWorkspaceState(listAllClips()));
 });
 
 app.put('/api/state/prefs', async c => {
@@ -265,30 +535,52 @@ app.put('/api/state/pins', async c => {
   return c.json({ ok: true });
 });
 
+app.put('/api/state/memory', async c => {
+  const body = (await c.req.json()) as { scopeKey: string; memory: SceneMemory };
+  if (!body?.scopeKey) return c.json({ error: 'Missing scopeKey' }, 400);
+  presetStore.saveSceneMemory(body.scopeKey, body.memory);
+  return c.json({ ok: true });
+});
+
+app.delete('/api/state/memory', c => {
+  const scopeKey = c.req.query('scopeKey');
+  if (!scopeKey) return c.json({ error: 'Missing scopeKey' }, 400);
+  presetStore.deleteSceneMemory(scopeKey);
+  return c.json({ ok: true });
+});
+
+// Legacy memory endpoints
 app.put('/api/state/memory/:sceneId', async c => {
   const body = (await c.req.json()) as SceneMemory;
-  presetStore.saveSceneMemory(c.req.param('sceneId'), body);
+  presetStore.saveSceneMemory(decodeURIComponent(c.req.param('sceneId')), body);
   return c.json({ ok: true });
 });
 
 app.delete('/api/state/memory/:sceneId', c => {
-  presetStore.deleteSceneMemory(c.req.param('sceneId'));
+  presetStore.deleteSceneMemory(decodeURIComponent(c.req.param('sceneId')));
   return c.json({ ok: true });
 });
 
 app.get('/api/presets', c => {
-  return c.json({ presets: presetStore.listAllPresets() });
+  return c.json({ presets: presetStore.listAllPresets(listAllClips()) });
 });
 
-app.post('/api/presets/:sceneId', async c => {
-  const body = (await c.req.json()) as { entry: PresetEntry; thumbDataUrl?: string };
-  if (!body?.entry?.name) return c.json({ error: 'Missing preset name' }, 400);
-  const saved = presetStore.savePreset(c.req.param('sceneId'), body.entry, body.thumbDataUrl);
-  return c.json({ preset: saved });
+app.post('/api/presets', async c => {
+  try {
+    const body = (await c.req.json()) as { scopeKey: string; entry: PresetEntry; thumbDataUrl?: string };
+    if (!body?.scopeKey || !body?.entry?.name) return c.json({ error: 'Missing scopeKey or preset name' }, 400);
+    const saved = presetStore.savePreset(body.scopeKey, body.entry, body.thumbDataUrl);
+    return c.json({ preset: saved });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
 });
 
-app.delete('/api/presets/:sceneId/:name', c => {
-  presetStore.deletePreset(c.req.param('sceneId'), decodeURIComponent(c.req.param('name')));
+app.delete('/api/presets', c => {
+  const scopeKey = c.req.query('scopeKey');
+  const name = c.req.query('name');
+  if (!scopeKey || !name) return c.json({ error: 'Missing scopeKey or name' }, 400);
+  presetStore.deletePreset(scopeKey, name);
   return c.json({ ok: true });
 });
 
@@ -298,17 +590,83 @@ app.post('/api/presets/import', async c => {
   return c.json({ importedCount });
 });
 
-app.get('/api/presets/thumbs/:file', c => {
-  const name = path.basename(c.req.param('file'));
-  const abs = path.join(paths.presetThumbs, name);
-  if (!fs.existsSync(abs)) return c.json({ error: 'Thumbnail not found' }, 404);
-  const ext = path.extname(name).toLowerCase();
+// Legacy preset endpoints
+app.post('/api/presets/:sceneId', async c => {
+  try {
+    const body = (await c.req.json()) as { entry: PresetEntry; thumbDataUrl?: string };
+    if (!body?.entry?.name) return c.json({ error: 'Missing preset name' }, 400);
+    const saved = presetStore.savePreset(decodeURIComponent(c.req.param('sceneId')), body.entry, body.thumbDataUrl);
+    return c.json({ preset: saved });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.delete('/api/presets/:sceneId/:name', c => {
+  presetStore.deletePreset(decodeURIComponent(c.req.param('sceneId')), decodeURIComponent(c.req.param('name')));
+  return c.json({ ok: true });
+});
+
+app.get('/api/presets/thumbs/common/:clipId/:file', c => {
+  const abs = presetStore.getPresetThumbFile(null, c.req.param('clipId'), c.req.param('file'));
+  if (!abs) return c.json({ error: 'Thumbnail not found' }, 404);
+  const ext = path.extname(abs).toLowerCase();
   return new Response(fs.readFileSync(abs), {
-    headers: {
-      'Content-Type': ext === '.webp' ? 'image/webp' : 'image/png',
-      'Cache-Control': 'no-cache'
-    }
+    headers: { 'Content-Type': ext === '.webp' ? 'image/webp' : 'image/png', 'Cache-Control': 'no-cache' }
   });
+});
+
+app.get('/api/presets/thumbs/project/:projectId/:clipId/:file', c => {
+  const abs = presetStore.getPresetThumbFile(c.req.param('projectId'), c.req.param('clipId'), c.req.param('file'));
+  if (!abs) return c.json({ error: 'Thumbnail not found' }, 404);
+  const ext = path.extname(abs).toLowerCase();
+  return new Response(fs.readFileSync(abs), {
+    headers: { 'Content-Type': ext === '.webp' ? 'image/webp' : 'image/png', 'Cache-Control': 'no-cache' }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Modular Pack Export & Import (.zip with optional presets & resources)
+// ---------------------------------------------------------------------------
+app.post('/api/packs/export', async c => {
+  try {
+    const body = (await c.req.json()) as PackExportOptions;
+    const result = exportModularPack(paths, projectStore, assetStore, presetStore, {
+      targetType: body.targetType === 'project' ? 'project' : 'clip',
+      projectId: body.projectId ?? null,
+      clipId: body.clipId,
+      includePresets: body.includePresets !== false,
+      includeResources: body.includeResources !== false
+    });
+    return c.json(result, 201);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post('/api/packs/import', async c => {
+  try {
+    const form = await c.req.formData();
+    const file = form.get('file');
+    if (!(file instanceof File)) {
+      return c.json({ error: 'Missing pack .zip file' }, 400);
+    }
+    const targetProjectId = form.get('targetProjectId') ? String(form.get('targetProjectId')).trim() : null;
+    const conflictMode = form.get('conflictMode') === 'overwrite' ? 'overwrite' : 'rename';
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const result = await importModularPack(paths, projectStore, assetStore, presetStore, bytes, {
+      targetProjectId,
+      conflictMode
+    });
+    broadcastWorkspaceEvent('workspace-changed', {
+      reason: 'pack-imported',
+      projectId: result.projectId,
+      clips: result.importedClips
+    });
+    return c.json(result, 201);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
 });
 
 // ---------------------------------------------------------------------------

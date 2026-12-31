@@ -4,15 +4,21 @@ dist/
 .DS_Store
 Thumbs.db
 
-# Keep only the built-in demo-snoakari sample scene and workspace markers in Git.
-# All user scenes, uploaded assets, presets, exports, local state, and local memory stay local-only.
+# Keep only the built-in demo-snoakari sample clip and workspace markers in Git.
+# All user projects, clips, uploaded resources, presets, exports, local state, and local memory stay local-only.
 .local/
-workspace/scenes/*
-!workspace/scenes/demo-snoakari/
-workspace/assets/*
-!workspace/assets/.gitkeep
-workspace/presets/*
-!workspace/presets/.gitkeep
+workspace/projects/*
+!workspace/projects/.gitkeep
+workspace/common/clips/*
+!workspace/common/clips/demo-snoakari/
+workspace/common/clips/demo-snoakari/.studio/
+workspace/common/resources/*
+!workspace/common/resources/.gitkeep
 workspace/exports/*
 !workspace/exports/.gitkeep
 workspace/state.json
+
+# Legacy v1.0-v1.2 workspace folders (auto-migrated at startup; never tracked)
+workspace/scenes/
+workspace/assets/
+workspace/presets/

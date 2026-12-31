@@ -1,312 +1,106 @@
 import { create } from 'zustand';
 import {
   clamp,
-  type AssetKind,
   type AssetRecord,
-  type BgMode,
   type ExportFileItem,
-  type ExportFinalizeResult,
-  type ExportFormat,
-  type ExportFps,
-  type ExportProgress,
-  type ExportQualityPreset,
-  type ExportScale,
-  type ExportVideoContainer,
   type GlobalPrefs,
-  type LangCode,
-  type Mp4Codec,
   type PresetEntry,
-  type PreviewQuality,
+  type ProjectRecord,
   type SceneMemory,
-  type SceneParams,
-  type SceneSpec,
-  type ServerCapabilities,
-  type StageBackdropConfig,
-  type WebmCodec
+  type SceneParams
 } from '@snoakari/core';
-import { I18N, RES_PRESETS, detectInitialLang, tLabel } from '../i18n/index.js';
+import { I18N, detectInitialLang, tLabel } from '../i18n/index.js';
 import { studioEngine, type LoadedSceneRecord } from '../engine/controller.js';
+import { inferAssetKindFromFile, probeMediaFile } from '../utils/mediaProbe.js';
+import {
+  computeResolution,
+  createDefaultBackdrop,
+  findLoadedClip,
+  getDefaultsForScene,
+  normalizeBackdrop
+} from './helpers.js';
+import type { StudioStore } from './types.js';
 
-export interface ToastState {
-  id: number;
-  message: string;
-  isError: boolean;
-}
-
-interface StudioStore {
-  booted: boolean;
-  lang: LangCode;
-  scenes: LoadedSceneRecord[];
-  activeId: string | null;
-  activeCategory: string;
-  searchQuery: string;
-  pinnedIds: string[];
-
-  params: SceneParams;
-  bgMode: BgMode;
-  backdrop: StageBackdropConfig;
-  resPresetId: string;
-  customW: number;
-  customH: number;
-  logicalW: number;
-  logicalH: number;
-  previewQuality: PreviewQuality;
-
-  duration: number;
-  loop: boolean;
-  playing: boolean;
-  obsMode: boolean;
-
-  sfxEnabled: boolean;
-  sfxVolume: number;
-  exportContainer: ExportVideoContainer;
-  mp4Codec: Mp4Codec;
-  codec: WebmCodec;
-  exportFps: ExportFps;
-  exportQuality: ExportQualityPreset;
-  exportScale: ExportScale;
-  exportRangeEnabled: boolean;
-  exportRangeStart: number;
-  exportRangeEnd: number;
-  exportMoreOpen: boolean;
-
-  capabilities: ServerCapabilities;
-  exportHistory: ExportFileItem[];
-  assets: AssetRecord[];
-  memoryByScene: Record<string, SceneMemory>;
-  presetsByScene: Record<string, PresetEntry[]>;
-  selectedPresetName: string;
-
-  isExporting: boolean;
-  exportFormat: ExportFormat | null;
-  exportProgress: ExportProgress | null;
-  lastExport: ExportFinalizeResult | null;
-
-  toast: ToastState | null;
-  presetModalOpen: boolean;
-  presetModalInitialName: string;
-
-  boot: () => Promise<void>;
-  refreshSceneList: () => Promise<void>;
-  hotReloadScene: (sceneId: string, ts: number) => Promise<void>;
-
-  setLang: (lang: LangCode) => void;
-  setSearchQuery: (q: string) => void;
-  setActiveCategory: (cat: string) => void;
-  togglePin: (sceneId: string) => void;
-
-  selectScene: (sceneId: string, playAudio?: boolean) => Promise<void>;
-  setParam: (key: string, value: unknown) => void;
-  resetActiveParams: () => Promise<void>;
-  setBgMode: (mode: BgMode) => void;
-  updateBackdrop: (patch: Partial<StageBackdropConfig>) => void;
-  uploadBackdropAsset: (file: File) => Promise<void>;
-  clearBackdrop: () => void;
-  setResPresetId: (id: string) => void;
-  setCustomResolution: (w: number, h: number) => void;
-  setPreviewQuality: (q: PreviewQuality) => void;
-  setDuration: (dur: number) => void;
-  toggleLoop: () => void;
-  setObsMode: (on: boolean) => void;
-  setSfxEnabled: (on: boolean) => void;
-  setSfxVolume: (vol: number) => void;
-  setExportContainer: (container: ExportVideoContainer) => void;
-  setMp4Codec: (codec: Mp4Codec) => void;
-  setCodec: (codec: WebmCodec) => void;
-  setExportFps: (fps: ExportFps) => void;
-  setExportQuality: (q: ExportQualityPreset) => void;
-  setExportScale: (scale: ExportScale) => void;
-  setExportRangeEnabled: (on: boolean) => void;
-  setExportRange: (start: number, end: number) => void;
-  toggleExportMore: () => void;
-
-  uploadAssetAndBind: (fieldKey: string, file: File, kind: AssetKind) => Promise<void>;
-  openPresetModal: (initialName?: string) => void;
-  closePresetModal: () => void;
-  saveNamedPreset: (name: string) => Promise<void>;
-  applyNamedPreset: (name: string) => void;
-  deleteNamedPreset: (name: string) => Promise<void>;
-  importPresetsFromFile: (file: File) => Promise<void>;
-  exportPresetsJson: () => void;
-
-  startExport: (format: ExportFormat) => Promise<void>;
-  cancelExport: () => void;
-  revealLastExport: () => Promise<void>;
-  revealExportPath: (outputPath: string) => Promise<void>;
-  deleteExportItem: (name: string) => Promise<void>;
-  refreshExportHistory: () => Promise<void>;
-  showToast: (message: string, isError?: boolean) => void;
-}
+export type { StudioStore } from './types.js';
+export { findLoadedClip } from './helpers.js';
 
 let memorySaveTimer: ReturnType<typeof setTimeout> | null = null;
+let prefsSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let toastCounter = 0;
+let lastParamEditKey = '';
+let lastParamEditTs = 0;
 
-export function createDefaultBackdrop(): StageBackdropConfig {
-  return {
-    enabled: false,
-    source: '',
-    kind: 'video',
-    opacity: 0.85,
-    fit: 'contain',
-    offsetSec: 0,
-    loop: true,
-    muted: true,
-    volume: 0.8,
-    includeInExport: false
-  };
-}
-
-function normalizeBackdrop(raw?: Partial<StageBackdropConfig> | null): StageBackdropConfig {
-  const base = createDefaultBackdrop();
-  if (!raw || typeof raw !== 'object') return base;
-  return {
-    enabled: Boolean(raw.enabled),
-    source: typeof raw.source === 'string' ? raw.source : '',
-    kind: raw.kind === 'image' ? 'image' : 'video',
-    opacity: typeof raw.opacity === 'number' && Number.isFinite(raw.opacity) ? clamp(raw.opacity, 0, 1) : base.opacity,
-    fit: raw.fit === 'cover' || raw.fit === 'fill' ? raw.fit : 'contain',
-    offsetSec: typeof raw.offsetSec === 'number' && Number.isFinite(raw.offsetSec) ? raw.offsetSec : 0,
-    loop: typeof raw.loop === 'boolean' ? raw.loop : true,
-    muted: typeof raw.muted === 'boolean' ? raw.muted : true,
-    volume: typeof raw.volume === 'number' && Number.isFinite(raw.volume) ? clamp(raw.volume, 0, 1) : base.volume,
-    includeInExport: Boolean(raw.includeInExport)
-  };
-}
-
-function getDefaultsForScene(spec: SceneSpec): SceneParams {
-  const defaults: SceneParams = {};
-  for (const field of spec.schema || []) {
-    defaults[field.key] = field.default;
+function resolveActiveProjectId(state: StudioStore): string | null {
+  const activeClip = findLoadedClip(state.scenes, state.activeKey);
+  if (activeClip?.info.projectId) return activeClip.info.projectId;
+  if (state.activeProjectFilter !== '__all__' && state.activeProjectFilter !== '__common__') {
+    return state.activeProjectFilter;
   }
-  return defaults;
-}
-
-function computeResolution(
-  spec: SceneSpec | null,
-  resPresetId: string,
-  customW: number,
-  customH: number
-): { logicalW: number; logicalH: number; effectivePresetId: string } {
-  const defW = spec?.meta.width || 1920;
-  const defH = spec?.meta.height || 1080;
-  const locked = Boolean(spec?.meta.lockAspect);
-  if (locked) {
-    return { logicalW: defW, logicalH: defH, effectivePresetId: 'default' };
-  }
-  if (resPresetId === 'custom') {
-    const w = clamp(Math.round((customW || defW) / 2) * 2, 240, 7680);
-    const h = clamp(Math.round((customH || defH) / 2) * 2, 240, 7680);
-    return { logicalW: w, logicalH: h, effectivePresetId: 'custom' };
-  }
-  if (resPresetId !== 'default') {
-    const found = RES_PRESETS.find(p => p.id === resPresetId);
-    if (found && found.w && found.h) {
-      return { logicalW: found.w, logicalH: found.h, effectivePresetId: resPresetId };
-    }
-  }
-  return { logicalW: defW, logicalH: defH, effectivePresetId: 'default' };
-}
-
-function readImageDimensions(file: File): Promise<{ width?: number; height?: number }> {
-  return new Promise(resolve => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve({ width: img.naturalWidth || undefined, height: img.naturalHeight || undefined });
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve({});
-    };
-    img.src = url;
-  });
-}
-
-function readAudioDuration(file: File): Promise<{ duration?: number }> {
-  return new Promise(resolve => {
-    const url = URL.createObjectURL(file);
-    const el = document.createElement('audio');
-    el.preload = 'metadata';
-    el.onloadedmetadata = () => {
-      const d = Number.isFinite(el.duration) ? el.duration : undefined;
-      URL.revokeObjectURL(url);
-      resolve({ duration: d });
-    };
-    el.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve({});
-    };
-    el.src = url;
-  });
-}
-
-function readVideoMetadata(file: File): Promise<{ width?: number; height?: number; duration?: number }> {
-  return new Promise(resolve => {
-    const url = URL.createObjectURL(file);
-    const el = document.createElement('video');
-    el.preload = 'metadata';
-    el.muted = true;
-    let settled = false;
-    const finish = (res: { width?: number; height?: number; duration?: number }) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      URL.revokeObjectURL(url);
-      resolve(res);
-    };
-    const timer = setTimeout(() => finish({}), 4000);
-    el.onloadedmetadata = () => {
-      finish({
-        width: el.videoWidth || undefined,
-        height: el.videoHeight || undefined,
-        duration: Number.isFinite(el.duration) ? el.duration : undefined
-      });
-    };
-    el.onerror = () => finish({});
-    el.src = url;
-  });
+  return null;
 }
 
 export const useStudioStore = create<StudioStore>((set, get) => {
-  const persistPrefs = () => {
-    const s = get();
-    const prefs: GlobalPrefs = {
-      lang: s.lang,
-      bgMode: s.bgMode,
-      resPresetId: s.resPresetId,
-      customW: s.customW,
-      customH: s.customH,
-      previewQuality: s.previewQuality,
-      sfxEnabled: s.sfxEnabled,
-      sfxVolume: s.sfxVolume,
-      exportContainer: s.exportContainer,
-      mp4Codec: s.mp4Codec,
-      codec: s.codec,
-      exportFps: s.exportFps,
-      exportQuality: s.exportQuality,
-      exportScale: s.exportScale,
-      exportMoreOpen: s.exportMoreOpen,
-      lastSceneId: s.activeId
+  const persistPrefs = (immediate = false) => {
+    const flush = () => {
+      prefsSaveTimer = null;
+      const s = get();
+      const prefs: GlobalPrefs = {
+        lang: s.lang,
+        bgMode: s.bgMode,
+        resPresetId: s.resPresetId,
+        customW: s.customW,
+        customH: s.customH,
+        previewQuality: s.previewQuality,
+        sfxEnabled: s.sfxEnabled,
+        sfxVolume: s.sfxVolume,
+        exportContainer: s.exportContainer,
+        mp4Codec: s.mp4Codec,
+        codec: s.codec,
+        exportFps: s.exportFps,
+        exportQuality: s.exportQuality,
+        exportScale: s.exportScale,
+        lastSceneId: s.activeKey,
+        lastProjectFilter: s.activeProjectFilter,
+        leftWidth: s.leftWidth,
+        rightWidth: s.rightWidth,
+        leftCollapsed: s.leftCollapsed,
+        rightCollapsed: s.rightCollapsed
+      };
+      void studioEngine.bridge.saveWorkspacePrefs(prefs).catch(() => {});
     };
-    void studioEngine.bridge.saveWorkspacePrefs(prefs).catch(() => {});
+
+    if (prefsSaveTimer) clearTimeout(prefsSaveTimer);
+    if (immediate) flush();
+    else prefsSaveTimer = setTimeout(flush, 180);
   };
 
-  const scheduleMemorySave = (sceneId: string) => {
+  const scheduleMemorySave = (scopeKey: string) => {
     if (memorySaveTimer) clearTimeout(memorySaveTimer);
     memorySaveTimer = setTimeout(() => {
       memorySaveTimer = null;
       const s = get();
-      if (s.activeId !== sceneId) return;
+      if (s.activeKey !== scopeKey) return;
       const mem: SceneMemory = {
         params: { ...s.params },
         duration: s.duration,
         loop: s.loop,
         backdrop: s.backdrop.source ? { ...s.backdrop } : undefined
       };
-      set(st => ({ memoryByScene: { ...st.memoryByScene, [sceneId]: mem } }));
-      void studioEngine.bridge.saveSceneMemory(sceneId, mem).catch(() => {});
+      set(st => ({ memoryByScene: { ...st.memoryByScene, [scopeKey]: mem } }));
+      void studioEngine.bridge.saveSceneMemory(scopeKey, mem).catch(() => {});
     }, 220);
+  };
+
+  const pushUndoSnapshot = (key: string, prevParams: SceneParams) => {
+    const now = Date.now();
+    const coalesce = key === lastParamEditKey && now - lastParamEditTs < 450;
+    lastParamEditKey = key;
+    lastParamEditTs = now;
+    if (coalesce) return;
+    set(st => ({
+      undoStack: [...st.undoStack.slice(-29), { ...prevParams }],
+      redoStack: []
+    }));
   };
 
   studioEngine.bindStateAccessor({
@@ -338,16 +132,26 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     set({ playing });
   });
 
+  studioEngine.subscribeDiagnostics(err => {
+    get().pushDiagnostic(err);
+  });
+
   return {
     booted: false,
     lang: detectInitialLang(),
+
+    projects: [],
+    activeProjectFilter: '__all__',
     scenes: [],
-    activeId: null,
+    activeKey: null,
     activeCategory: '__all__',
     searchQuery: '',
     pinnedIds: [],
 
     params: {},
+    undoStack: [],
+    redoStack: [],
+
     bgMode: 'checker',
     backdrop: createDefaultBackdrop(),
     resPresetId: 'default',
@@ -356,7 +160,10 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     logicalW: 1920,
     logicalH: 1080,
     previewQuality: 'auto',
-
+    stageZoom: 0,
+    stagePanX: 0,
+    stagePanY: 0,
+    stageGuides: 'none',
     duration: 5.0,
     loop: false,
     playing: false,
@@ -373,41 +180,53 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     exportRangeEnabled: false,
     exportRangeStart: 0,
     exportRangeEnd: 5.0,
-    exportMoreOpen: false,
-
     capabilities: { ffmpegAvailable: false, proresSupported: false },
     exportHistory: [],
-    assets: [],
-    memoryByScene: {},
-    presetsByScene: {},
-    selectedPresetName: '',
-
     isExporting: false,
     exportFormat: null,
     exportProgress: null,
     lastExport: null,
 
-    toast: null,
+    assets: [],
+    resourceScopeTab: 'project',
+    memoryByScene: {},
+    presetsByScene: {},
+    selectedPresetName: '',
+
+    diagnostics: [],
+    diagnosticsOpen: false,
+    leftTab: 'clips',
+    leftWidth: 272,
+    rightWidth: 336,
+    leftCollapsed: false,
+    rightCollapsed: false,
+    exportModalOpen: false,
+    commandPaletteOpen: false,
     presetModalOpen: false,
     presetModalInitialName: '',
+    projectModal: { open: false, mode: 'create' },
+    clipCreateModal: { open: false, projectId: null },
+    packModal: { open: false, targetType: 'clip', projectId: null, title: '' },
+    toast: null,
 
     showToast(message, isError = false) {
       const id = ++toastCounter;
       set({ toast: { id, message, isError } });
       setTimeout(() => {
         if (get().toast?.id === id) set({ toast: null });
-      }, 3200);
+      }, 3400);
     },
 
     async boot() {
       if (get().booted) return;
-      const [wsState, assets, presetsByScene, sceneEntries, capabilities, exportHistory] = await Promise.all([
+      const [wsState, projects, assets, presetsByScene, sceneEntries, capabilities, exportHistory] = await Promise.all([
         studioEngine.bridge.getWorkspaceState().catch(() => ({
           prefs: {} as GlobalPrefs,
           pinnedIds: [] as string[],
           memory: {} as Record<string, SceneMemory>
         })),
-        studioEngine.bridge.listAssets().catch(() => [] as AssetRecord[]),
+        studioEngine.bridge.listProjects().catch(() => [] as ProjectRecord[]),
+        studioEngine.bridge.listAssets({ scope: 'all' }).catch(() => [] as AssetRecord[]),
         studioEngine.bridge.listAllPresets().catch(() => ({}) as Record<string, PresetEntry[]>),
         studioEngine.bridge.listScenes().catch(() => []),
         studioEngine.bridge.getCapabilities().catch(() => ({ ffmpegAvailable: false, proresSupported: false })),
@@ -422,7 +241,13 @@ export const useStudioStore = create<StudioStore>((set, get) => {
           const spec = await studioEngine.loadSceneEntry(info);
           if (spec) loaded.push({ info, spec });
         } catch (err) {
-          console.error('[SnoAkari] Failed to load scene:', info.id, err);
+          console.error('[SnoAkari] Failed to load clip:', info.scopeKey, err);
+          get().pushDiagnostic({
+            phase: 'hmr',
+            message: `Failed loading ${info.scopeKey}: ${err instanceof Error ? err.message : String(err)}`,
+            stack: err instanceof Error ? err.stack : undefined,
+            timestamp: Date.now()
+          });
         }
       }
 
@@ -432,9 +257,19 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const urlPreset = urlParams.get('preset');
       const urlObs = urlParams.get('obs') === '1';
 
+      const savedProjFilter =
+        prefs.lastProjectFilter &&
+        (prefs.lastProjectFilter === '__all__' ||
+          prefs.lastProjectFilter === '__common__' ||
+          projects.some(p => p.id === prefs.lastProjectFilter))
+          ? prefs.lastProjectFilter
+          : '__all__';
+
       set({
         booted: true,
         lang: prefs.lang === 'en' || prefs.lang === 'zh' ? prefs.lang : detectInitialLang(),
+        projects,
+        activeProjectFilter: savedProjFilter,
         bgMode: prefs.bgMode || 'checker',
         resPresetId: prefs.resPresetId || 'default',
         customW: typeof prefs.customW === 'number' ? prefs.customW : 1920,
@@ -458,7 +293,10 @@ export const useStudioStore = create<StudioStore>((set, get) => {
             ? prefs.exportQuality
             : 'high',
         exportScale: prefs.exportScale && [0.5, 1, 2].includes(prefs.exportScale) ? prefs.exportScale : 1,
-        exportMoreOpen: Boolean(prefs.exportMoreOpen),
+        leftWidth: typeof prefs.leftWidth === 'number' ? clamp(prefs.leftWidth, 210, 420) : 272,
+        rightWidth: typeof prefs.rightWidth === 'number' ? clamp(prefs.rightWidth, 260, 460) : 336,
+        leftCollapsed: Boolean(prefs.leftCollapsed),
+        rightCollapsed: Boolean(prefs.rightCollapsed),
         capabilities,
         exportHistory,
         pinnedIds: wsState.pinnedIds || [],
@@ -470,47 +308,80 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       });
 
       if (loaded.length > 0) {
-        const pickId =
-          (urlScene && loaded.some(s => s.spec.meta.id === urlScene) ? urlScene : null) ||
-          (prefs.lastSceneId && loaded.some(s => s.spec.meta.id === prefs.lastSceneId) ? prefs.lastSceneId : null) ||
-          loaded[0].spec.meta.id;
-
-        await get().selectScene(pickId, false);
-        if (urlPreset) {
-          get().applyNamedPreset(urlPreset);
-        }
+        const picked =
+          findLoadedClip(loaded, urlScene) ||
+          findLoadedClip(loaded, prefs.lastSceneId) ||
+          loaded[0];
+        await get().selectScene(picked.info.scopeKey, false);
+        if (urlPreset) get().applyNamedPreset(urlPreset);
       }
+    },
+
+    async syncWorkspaceFromServer() {
+      const [projects, assets, presetsByScene, wsState] = await Promise.all([
+        studioEngine.bridge.listProjects().catch(() => get().projects),
+        studioEngine.bridge.listAssets({ scope: 'all' }).catch(() => get().assets),
+        studioEngine.bridge.listAllPresets().catch(() => get().presetsByScene),
+        studioEngine.bridge.getWorkspaceState().catch(() => null)
+      ]);
+
+      await studioEngine.preloadPersistedFonts(assets);
+      const curFilter = get().activeProjectFilter;
+      const validFilter =
+        curFilter === '__all__' || curFilter === '__common__' || projects.some(p => p.id === curFilter)
+          ? curFilter
+          : '__all__';
+
+      set({
+        projects,
+        activeProjectFilter: validFilter,
+        assets,
+        presetsByScene,
+        memoryByScene: wsState?.memory ?? get().memoryByScene
+      });
+      await get().refreshSceneList();
     },
 
     async refreshSceneList() {
       const entries = await studioEngine.bridge.listScenes().catch(() => []);
-      const curMap = new Map(get().scenes.map(s => [s.info.id, s]));
+      const curMap = new Map(get().scenes.map(s => [s.info.scopeKey, s]));
       const next: LoadedSceneRecord[] = [];
       for (const info of entries) {
-        const existing = curMap.get(info.id);
+        const existing = curMap.get(info.scopeKey);
         if (existing && existing.info.entry === info.entry && existing.info.kind === info.kind) {
-          next.push(existing);
+          next.push({ info, spec: existing.spec });
         } else {
           try {
             const spec = await studioEngine.loadSceneEntry(info);
             if (spec) next.push({ info, spec });
           } catch (err) {
-            console.error('[SnoAkari] Failed loading newly discovered scene:', info.id, err);
+            console.error('[SnoAkari] Failed loading newly discovered clip:', info.scopeKey, err);
+            get().pushDiagnostic({
+              phase: 'hmr',
+              message: `Load error (${info.scopeKey}): ${err instanceof Error ? err.message : String(err)}`,
+              stack: err instanceof Error ? err.stack : undefined,
+              timestamp: Date.now()
+            });
           }
         }
       }
       set({ scenes: next });
-      const activeId = get().activeId;
-      if (!activeId && next.length > 0) {
-        await get().selectScene(next[0].spec.meta.id, false);
-      } else if (activeId && !next.some(s => s.spec.meta.id === activeId) && next.length > 0) {
-        await get().selectScene(next[0].spec.meta.id, false);
+      const activeKey = get().activeKey;
+      if (!activeKey && next.length > 0) {
+        await get().selectScene(next[0].info.scopeKey, false);
+      } else if (activeKey && !next.some(s => s.info.scopeKey === activeKey)) {
+        if (next.length > 0) await get().selectScene(next[0].info.scopeKey, false);
+        else {
+          set({ activeKey: null, params: {} });
+          await studioEngine.mountScene(null, false);
+        }
       }
     },
 
-    async hotReloadScene(sceneId, ts) {
+    async hotReloadScene(scopeKeyOrId, ts) {
       const entries = await studioEngine.bridge.listScenes().catch(() => []);
-      const matchInfo = entries.find(e => e.id === sceneId);
+      const matchInfo =
+        entries.find(e => e.scopeKey === scopeKeyOrId) || entries.find(e => e.id === scopeKeyOrId);
       if (!matchInfo) {
         await get().refreshSceneList();
         return;
@@ -521,42 +392,103 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         if (!updatedSpec) return;
 
         const prevScenes = get().scenes;
-        const idx = prevScenes.findIndex(s => s.info.id === sceneId || s.spec.meta.id === updatedSpec.meta.id);
+        const idx = prevScenes.findIndex(s => s.info.scopeKey === matchInfo.scopeKey);
         const nextScenes = [...prevScenes];
         if (idx >= 0) nextScenes[idx] = { info: matchInfo, spec: updatedSpec };
         else nextScenes.push({ info: matchInfo, spec: updatedSpec });
 
-        const isActive = get().activeId === updatedSpec.meta.id || (idx >= 0 && prevScenes[idx].spec.meta.id === get().activeId);
+        const isActive = get().activeKey === matchInfo.scopeKey;
         if (isActive) {
           const defaults = getDefaultsForScene(updatedSpec);
           const mergedParams = { ...defaults, ...get().params };
           const res = computeResolution(updatedSpec, get().resPresetId, get().customW, get().customH);
           set({
             scenes: nextScenes,
-            activeId: updatedSpec.meta.id,
             params: mergedParams,
             logicalW: res.logicalW,
             logicalH: res.logicalH,
-            resPresetId: res.effectivePresetId
+            resPresetId: res.effectivePresetId,
+            diagnostics: []
           });
-          // Preserve current playback timestamp & playing state in-place!
           await studioEngine.mountScene(updatedSpec, true);
-          get().showToast(I18N[get().lang].hmrUpdated(tLabel(updatedSpec.meta.name, get().lang) || updatedSpec.meta.id));
+          get().showToast(I18N[get().lang].hmrUpdated(tLabel(updatedSpec.meta.name, get().lang) || matchInfo.id));
         } else {
           set({ scenes: nextScenes });
         }
       } catch (err) {
         console.error('[SnoAkari] HMR reload error:', err);
-        get().showToast(`HMR error (${sceneId}): ${err instanceof Error ? err.message : String(err)}`, true);
+        const message = err instanceof Error ? err.message : String(err);
+        get().pushDiagnostic({
+          phase: 'hmr',
+          message: `HMR error (${matchInfo.scopeKey}): ${message}`,
+          stack: err instanceof Error ? err.stack : undefined,
+          t: studioEngine.getCurrentTime(),
+          timestamp: Date.now()
+        });
+        set({ diagnosticsOpen: true });
+        get().showToast(`HMR error (${matchInfo.id}): ${message}`, true);
       }
     },
 
-    setLang(lang) {
-      set({ lang });
-      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    // Projects
+    setActiveProjectFilter(activeProjectFilter) {
+      const resourceScopeTab = activeProjectFilter === '__common__' ? 'common' : get().resourceScopeTab;
+      set({ activeProjectFilter, resourceScopeTab });
       persistPrefs();
     },
 
+    openProjectModal(mode, projectId) {
+      set({ projectModal: { open: true, mode, projectId } });
+    },
+
+    closeProjectModal() {
+      set({ projectModal: { open: false, mode: 'create' } });
+    },
+
+    async createProject(input) {
+      try {
+        const proj = await studioEngine.bridge.createProject(input);
+        set(st => ({
+          projects: [proj, ...st.projects.filter(p => p.id !== proj.id)],
+          activeProjectFilter: proj.id,
+          projectModal: { open: false, mode: 'create' }
+        }));
+        persistPrefs();
+        get().showToast(I18N[get().lang].projectCreated(proj.name));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    async updateProject(projectId, patch) {
+      try {
+        const updated = await studioEngine.bridge.updateProject(projectId, patch);
+        set(st => ({
+          projects: st.projects.map(p => (p.id === projectId ? updated : p)),
+          projectModal: { open: false, mode: 'create' }
+        }));
+        get().showToast(I18N[get().lang].projectUpdated(updated.name));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    async deleteProject(projectId, mode) {
+      const proj = get().projects.find(p => p.id === projectId);
+      try {
+        await studioEngine.bridge.deleteProject(projectId, mode);
+        set({ projectModal: { open: false, mode: 'create' } });
+        if (get().activeProjectFilter === projectId) {
+          set({ activeProjectFilter: '__all__' });
+        }
+        await get().syncWorkspaceFromServer();
+        get().showToast(I18N[get().lang].projectDeleted(proj?.name || projectId));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    // Clips
     setSearchQuery(searchQuery) {
       set({ searchQuery });
     },
@@ -565,23 +497,24 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       set({ activeCategory });
     },
 
-    togglePin(sceneId) {
+    togglePin(scopeKey) {
       const cur = new Set(get().pinnedIds);
-      if (cur.has(sceneId)) cur.delete(sceneId);
-      else cur.add(sceneId);
+      if (cur.has(scopeKey)) cur.delete(scopeKey);
+      else cur.add(scopeKey);
       const next = Array.from(cur);
       const activeCategory = next.length === 0 && get().activeCategory === '__pinned__' ? '__all__' : get().activeCategory;
       set({ pinnedIds: next, activeCategory });
       void studioEngine.bridge.savePins(next).catch(() => {});
     },
 
-    async selectScene(sceneId, playAudio = false) {
-      const rec = get().scenes.find(s => s.spec.meta.id === sceneId);
+    async selectScene(scopeKeyOrId, playAudio = false) {
+      const rec = findLoadedClip(get().scenes, scopeKeyOrId);
       if (!rec) return;
       const spec = rec.spec;
+      const scopeKey = rec.info.scopeKey;
 
       const defaults = getDefaultsForScene(spec);
-      const savedMem = get().memoryByScene[spec.meta.id];
+      const savedMem = get().memoryByScene[scopeKey];
       const params = savedMem?.params ? { ...defaults, ...savedMem.params } : defaults;
       const minDur = spec.meta.minDuration ?? 0.5;
       const maxDur = spec.meta.maxDuration ?? 3600;
@@ -591,12 +524,24 @@ export const useStudioStore = create<StudioStore>((set, get) => {
           : spec.meta.defaultDuration ?? 5.0;
       const loop = typeof savedMem?.loop === 'boolean' ? savedMem.loop : Boolean(spec.meta.defaultLoop);
 
-      const res = computeResolution(spec, get().resPresetId, get().customW, get().customH);
+      // Apply project default resolution when clip has no explicit lockAspect & preset is default
+      let resPresetId = get().resPresetId;
+      let customW = get().customW;
+      let customH = get().customH;
+      const proj = rec.info.projectId ? get().projects.find(p => p.id === rec.info.projectId) : null;
+      if (resPresetId === 'default' && proj?.defaultWidth && proj?.defaultHeight && !spec.meta.lockAspect) {
+        customW = proj.defaultWidth;
+        customH = proj.defaultHeight;
+      }
+
+      const res = computeResolution(spec, resPresetId, customW, customH);
       const backdrop = normalizeBackdrop(savedMem?.backdrop);
 
       set({
-        activeId: spec.meta.id,
+        activeKey: scopeKey,
         params,
+        undoStack: [],
+        redoStack: [],
         duration,
         loop,
         backdrop,
@@ -606,7 +551,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         logicalW: res.logicalW,
         logicalH: res.logicalH,
         resPresetId: res.effectivePresetId,
-        selectedPresetName: ''
+        selectedPresetName: '',
+        diagnostics: []
       });
 
       if (backdrop.enabled && backdrop.source) {
@@ -619,32 +565,136 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       studioEngine.replay(playAudio);
     },
 
+    openClipCreateModal(projectId) {
+      set({ clipCreateModal: { open: true, projectId } });
+    },
+
+    closeClipCreateModal() {
+      set({ clipCreateModal: { open: false, projectId: null } });
+    },
+
+    async createClip(input) {
+      try {
+        const entry = await studioEngine.bridge.createClip(input);
+        set({ clipCreateModal: { open: false, projectId: null } });
+        await get().syncWorkspaceFromServer();
+        await get().selectScene(entry.scopeKey, false);
+        get().showToast(I18N[get().lang].clipCreated(input.name || entry.id));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    async moveClip(scopeKey, targetProjectId) {
+      const rec = findLoadedClip(get().scenes, scopeKey);
+      const name = rec ? tLabel(rec.spec.meta.name, get().lang) || rec.info.id : scopeKey;
+      try {
+        const wasActive = get().activeKey === scopeKey;
+        const { entry, migratedResources } = await studioEngine.bridge.moveClip(scopeKey, targetProjectId);
+        await get().syncWorkspaceFromServer();
+        if (wasActive) {
+          await get().selectScene(entry.scopeKey, false);
+        }
+        const targetLabel = targetProjectId
+          ? get().projects.find(p => p.id === targetProjectId)?.name || targetProjectId
+          : I18N[get().lang].commonArea;
+        get().showToast(I18N[get().lang].clipMoved(name, targetLabel, migratedResources));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    async deleteClip(scopeKey) {
+      const rec = findLoadedClip(get().scenes, scopeKey);
+      const name = rec ? tLabel(rec.spec.meta.name, get().lang) || rec.info.id : scopeKey;
+      try {
+        await studioEngine.bridge.deleteClip(scopeKey);
+        await get().syncWorkspaceFromServer();
+        get().showToast(I18N[get().lang].clipDeleted(name));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    async revealClipFolder(scopeKey) {
+      const rec = findLoadedClip(get().scenes, scopeKey);
+      if (!rec?.info.dirPath) return;
+      try {
+        await studioEngine.bridge.revealInExplorer(rec.info.dirPath);
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    // Params & Undo/Redo
     setParam(key, value) {
-      const activeId = get().activeId;
-      if (!activeId) return;
-      set(st => ({ params: { ...st.params, [key]: value } }));
-      const activeSpec = get().scenes.find(s => s.spec.meta.id === activeId)?.spec;
+      const activeKey = get().activeKey;
+      if (!activeKey) return;
+      const prevParams = get().params;
+      if (prevParams[key] === value) return;
+      pushUndoSnapshot(key, prevParams);
+      const nextParams = { ...prevParams, [key]: value };
+      set({ params: nextParams });
+      const activeSpec = findLoadedClip(get().scenes, activeKey)?.spec;
       if (activeSpec) {
-        studioEngine.preloadPreviewMedia(activeSpec, get().params);
+        studioEngine.preloadPreviewMedia(activeSpec, nextParams);
       }
       studioEngine.audio.invalidateCache();
       studioEngine.markDirty();
-      scheduleMemorySave(activeId);
+      scheduleMemorySave(activeKey);
+    },
+
+    resetSingleParam(key) {
+      const activeKey = get().activeKey;
+      const rec = findLoadedClip(get().scenes, activeKey);
+      if (!activeKey || !rec) return;
+      const field = (rec.spec.schema || []).find(f => f.key === key);
+      if (!field) return;
+      get().setParam(key, field.default);
+    },
+
+    undoParam() {
+      const s = get();
+      if (!s.activeKey || s.undoStack.length === 0) return;
+      const prev = s.undoStack[s.undoStack.length - 1];
+      set({
+        params: { ...prev },
+        undoStack: s.undoStack.slice(0, -1),
+        redoStack: [...s.redoStack.slice(-29), { ...s.params }]
+      });
+      studioEngine.audio.invalidateCache();
+      studioEngine.markDirty();
+      scheduleMemorySave(s.activeKey);
+    },
+
+    redoParam() {
+      const s = get();
+      if (!s.activeKey || s.redoStack.length === 0) return;
+      const next = s.redoStack[s.redoStack.length - 1];
+      set({
+        params: { ...next },
+        redoStack: s.redoStack.slice(0, -1),
+        undoStack: [...s.undoStack.slice(-29), { ...s.params }]
+      });
+      studioEngine.audio.invalidateCache();
+      studioEngine.markDirty();
+      scheduleMemorySave(s.activeKey);
     },
 
     async resetActiveParams() {
-      const activeId = get().activeId;
-      const rec = get().scenes.find(s => s.spec.meta.id === activeId);
-      if (!activeId || !rec) return;
+      const activeKey = get().activeKey;
+      const rec = findLoadedClip(get().scenes, activeKey);
+      if (!activeKey || !rec) return;
 
       const spec = rec.spec;
       const defaults = getDefaultsForScene(spec);
       const duration = spec.meta.defaultDuration ?? 5.0;
       const loop = Boolean(spec.meta.defaultLoop);
 
+      pushUndoSnapshot('__reset__', get().params);
       set(st => {
         const nextMem = { ...st.memoryByScene };
-        delete nextMem[activeId];
+        delete nextMem[activeKey];
         return {
           params: defaults,
           duration,
@@ -655,10 +705,17 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         };
       });
 
-      void studioEngine.bridge.deleteSceneMemory(activeId).catch(() => {});
+      void studioEngine.bridge.deleteSceneMemory(activeKey).catch(() => {});
       studioEngine.audio.invalidateCache();
       studioEngine.video.pauseAllPreview();
       studioEngine.replay(false);
+    },
+
+    // Stage & Viewport
+    setLang(lang) {
+      set({ lang });
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      persistPrefs(true);
     },
 
     setBgMode(bgMode) {
@@ -680,29 +737,25 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       }
       studioEngine.markDirty();
       studioEngine.video.syncPreviewPlayback(studioEngine.getCurrentTime(), studioEngine.isPlaying(), next);
-      if (get().activeId) scheduleMemorySave(get().activeId!);
+      if (get().activeKey) scheduleMemorySave(get().activeKey!);
+    },
+
+    bindBackdropRef(ref, kind) {
+      get().updateBackdrop({ enabled: true, source: ref, kind });
     },
 
     async uploadBackdropAsset(file) {
       const t = I18N[get().lang];
       try {
-        const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(file.name);
-        const kind: AssetKind = isImage ? 'image' : 'video';
-        const meta = isImage ? await readImageDimensions(file) : await readVideoMetadata(file);
-        const record = await studioEngine.bridge.uploadAsset(file, kind, meta);
-        const existingIdx = get().assets.findIndex(a => a.id === record.id);
-        const nextAssets =
-          existingIdx >= 0
-            ? get().assets.map((a, i) => (i === existingIdx ? record : a))
-            : [record, ...get().assets];
-        set({ assets: nextAssets });
-
-        const ref = `asset://${record.id}`;
-        get().updateBackdrop({
-          enabled: true,
-          source: ref,
-          kind: isImage ? 'image' : 'video'
-        });
+        const inferred = inferAssetKindFromFile(file);
+        const kind = inferred === 'image' ? 'image' : 'video';
+        const { meta } = await probeMediaFile(file, kind);
+        const projectId = resolveActiveProjectId(get());
+        const record = await studioEngine.bridge.uploadAsset(file, kind, { ...meta, projectId });
+        set(st => ({
+          assets: [record, ...st.assets.filter(a => a.ref !== record.ref)]
+        }));
+        get().updateBackdrop({ enabled: true, source: record.ref, kind });
         get().showToast(t.backdropLoaded(record.name));
       } catch (err) {
         get().showToast(`${t.uploadErr}${err instanceof Error ? err.message : String(err)}`, true);
@@ -710,21 +763,16 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     },
 
     clearBackdrop() {
-      const next = createDefaultBackdrop();
-      set({ backdrop: next });
+      set({ backdrop: createDefaultBackdrop() });
       studioEngine.video.pauseAllPreview();
       studioEngine.markDirty();
-      if (get().activeId) scheduleMemorySave(get().activeId!);
+      if (get().activeKey) scheduleMemorySave(get().activeKey!);
     },
 
     setResPresetId(resPresetId) {
-      const activeSpec = get().scenes.find(s => s.spec.meta.id === get().activeId)?.spec || null;
+      const activeSpec = findLoadedClip(get().scenes, get().activeKey)?.spec || null;
       const res = computeResolution(activeSpec, resPresetId, get().customW, get().customH);
-      set({
-        resPresetId: res.effectivePresetId,
-        logicalW: res.logicalW,
-        logicalH: res.logicalH
-      });
+      set({ resPresetId: res.effectivePresetId, logicalW: res.logicalW, logicalH: res.logicalH });
       studioEngine.syncCanvasBackingSize();
       studioEngine.markDirty();
       persistPrefs();
@@ -733,15 +781,9 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     setCustomResolution(w, h) {
       const cw = clamp(Math.round((w || 1920) / 2) * 2, 240, 7680);
       const ch = clamp(Math.round((h || 1080) / 2) * 2, 240, 7680);
-      const activeSpec = get().scenes.find(s => s.spec.meta.id === get().activeId)?.spec || null;
+      const activeSpec = findLoadedClip(get().scenes, get().activeKey)?.spec || null;
       const res = computeResolution(activeSpec, 'custom', cw, ch);
-      set({
-        customW: cw,
-        customH: ch,
-        resPresetId: res.effectivePresetId,
-        logicalW: res.logicalW,
-        logicalH: res.logicalH
-      });
+      set({ customW: cw, customH: ch, resPresetId: res.effectivePresetId, logicalW: res.logicalW, logicalH: res.logicalH });
       studioEngine.syncCanvasBackingSize();
       studioEngine.markDirty();
       persistPrefs();
@@ -754,8 +796,24 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       persistPrefs();
     },
 
+    setStageZoom(zoom) {
+      set({ stageZoom: zoom <= 0 ? 0 : clamp(Number(zoom.toFixed(2)), 0.25, 4) });
+    },
+
+    setStagePan(stagePanX, stagePanY) {
+      set({ stagePanX, stagePanY });
+    },
+
+    resetStageView() {
+      set({ stageZoom: 0, stagePanX: 0, stagePanY: 0 });
+    },
+
+    setStageGuides(stageGuides) {
+      set({ stageGuides });
+    },
+
     setDuration(dur) {
-      const activeSpec = get().scenes.find(s => s.spec.meta.id === get().activeId)?.spec || null;
+      const activeSpec = findLoadedClip(get().scenes, get().activeKey)?.spec || null;
       const min = activeSpec?.meta.minDuration ?? 0.5;
       const max = activeSpec?.meta.maxDuration ?? 3600;
       const clamped = clamp(Number.isFinite(dur) ? dur : 5.0, min, max);
@@ -766,13 +824,12 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       });
       studioEngine.audio.invalidateCache();
       studioEngine.clampCurrentTimeToDuration(clamped);
-      if (get().activeId) scheduleMemorySave(get().activeId!);
+      if (get().activeKey) scheduleMemorySave(get().activeKey!);
     },
 
     toggleLoop() {
-      const next = !get().loop;
-      set({ loop: next });
-      if (get().activeId) scheduleMemorySave(get().activeId!);
+      set(st => ({ loop: !st.loop }));
+      if (get().activeKey) scheduleMemorySave(get().activeKey!);
     },
 
     setObsMode(obsMode) {
@@ -784,11 +841,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
     setSfxEnabled(sfxEnabled) {
       set({ sfxEnabled });
-      if (!sfxEnabled) {
-        studioEngine.audio.stop();
-      } else if (studioEngine.isPlaying()) {
-        void studioEngine.playAudioFrom(studioEngine.getCurrentTime());
-      }
+      if (!sfxEnabled) studioEngine.audio.stop();
+      else if (studioEngine.isPlaying()) void studioEngine.playAudioFrom(studioEngine.getCurrentTime());
       persistPrefs();
     },
 
@@ -799,36 +853,31 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       persistPrefs();
     },
 
+    // Export Settings & Job Lifecycle
     setExportContainer(exportContainer) {
       set({ exportContainer });
       persistPrefs();
     },
-
     setMp4Codec(mp4Codec) {
       set({ mp4Codec });
       persistPrefs();
     },
-
     setCodec(codec) {
       set({ codec });
       persistPrefs();
     },
-
     setExportFps(exportFps) {
       set({ exportFps });
       persistPrefs();
     },
-
     setExportQuality(exportQuality) {
       set({ exportQuality });
       persistPrefs();
     },
-
     setExportScale(exportScale) {
       set({ exportScale });
       persistPrefs();
     },
-
     setExportRangeEnabled(exportRangeEnabled) {
       const dur = get().duration;
       set({
@@ -837,208 +886,14 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         exportRangeEnd: clamp(get().exportRangeEnd || dur, 0.1, dur)
       });
     },
-
     setExportRange(start, end) {
       const dur = get().duration;
       const s = clamp(Number.isFinite(start) ? start : 0, 0, Math.max(0, dur - 0.1));
       const e = clamp(Number.isFinite(end) ? end : dur, Math.min(dur, s + 0.1), dur);
       set({ exportRangeStart: Number(s.toFixed(2)), exportRangeEnd: Number(e.toFixed(2)) });
     },
-
-    toggleExportMore() {
-      set(st => ({ exportMoreOpen: !st.exportMoreOpen }));
-      persistPrefs();
-    },
-
-    async uploadAssetAndBind(fieldKey, file, kind) {
-      const t = I18N[get().lang];
-      try {
-        let meta: { width?: number; height?: number; duration?: number; fps?: number; hasAudio?: boolean; fontFamily?: string } = {};
-        let fontBuf: ArrayBuffer | null = null;
-
-        if (kind === 'image') {
-          meta = await readImageDimensions(file);
-        } else if (kind === 'audio') {
-          meta = await readAudioDuration(file);
-        } else if (kind === 'video') {
-          meta = await readVideoMetadata(file);
-        } else if (kind === 'font') {
-          const family = `Custom_${file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-          fontBuf = await file.arrayBuffer();
-          meta = { fontFamily: family };
-        }
-
-        const record = await studioEngine.bridge.uploadAsset(file, kind, meta);
-        const existingIdx = get().assets.findIndex(a => a.id === record.id);
-        const nextAssets =
-          existingIdx >= 0
-            ? get().assets.map((a, i) => (i === existingIdx ? record : a))
-            : [record, ...get().assets];
-        set({ assets: nextAssets });
-
-        if (kind === 'font' && fontBuf && record.fontFamily) {
-          await studioEngine.registerUploadedFont(record, fontBuf);
-          get().setParam(fieldKey, `"${record.fontFamily}", sans-serif`);
-          get().showToast(t.fontLoaded(record.fontFamily));
-        } else {
-          const ref = `asset://${record.id}`;
-          get().setParam(fieldKey, ref);
-          if (kind === 'image') {
-            void studioEngine.media.ensureImage(ref).then(() => studioEngine.markDirty());
-          } else if (kind === 'video') {
-            void studioEngine.video.ensureVideo(ref).then(() => studioEngine.markDirty());
-          } else if (kind === 'subtitle') {
-            void studioEngine.subtitles.ensureSubtitles(ref).then(() => studioEngine.markDirty());
-          } else if (kind === 'audio') {
-            void studioEngine.audioAnalysis.ensureAnalyzed(ref, fieldKey);
-            studioEngine.replay(true);
-          }
-        }
-      } catch (err) {
-        get().showToast(`${t.uploadErr}${err instanceof Error ? err.message : String(err)}`, true);
-      }
-    },
-
-    openPresetModal(initialName = '') {
-      set({ presetModalOpen: true, presetModalInitialName: initialName });
-    },
-
-    closePresetModal() {
-      set({ presetModalOpen: false });
-    },
-
-    async saveNamedPreset(rawName) {
-      const s = get();
-      const name = rawName.trim().slice(0, 40);
-      if (!s.activeId || !name) return;
-
-      const entry: PresetEntry = {
-        name,
-        params: { ...s.params },
-        duration: s.duration,
-        loop: s.loop,
-        bgMode: s.bgMode,
-        resPresetId: s.resPresetId,
-        customW: s.customW,
-        customH: s.customH,
-        backdrop: s.backdrop.source ? { ...s.backdrop } : undefined
-      };
-      const thumb = studioEngine.captureThumbnailDataUrl(320);
-      const saved = await studioEngine.bridge.savePreset(s.activeId, entry, thumb);
-
-      const prevList = s.presetsByScene[s.activeId] || [];
-      const idx = prevList.findIndex(p => p.name === saved.name);
-      const nextList = idx >= 0 ? prevList.map((p, i) => (i === idx ? saved : p)) : [...prevList, saved];
-
-      set({
-        presetsByScene: { ...s.presetsByScene, [s.activeId]: nextList },
-        selectedPresetName: saved.name,
-        presetModalOpen: false
-      });
-      get().showToast(I18N[s.lang].presetSaved(saved.name));
-    },
-
-    applyNamedPreset(name) {
-      const s = get();
-      if (!s.activeId) return;
-      if (!name) {
-        set({ selectedPresetName: '' });
-        return;
-      }
-      const rec = s.scenes.find(x => x.spec.meta.id === s.activeId);
-      const preset = (s.presetsByScene[s.activeId] || []).find(p => p.name === name);
-      if (!rec || !preset) return;
-
-      const defaults = getDefaultsForScene(rec.spec);
-      const params = { ...defaults, ...(preset.params || {}) };
-      const min = rec.spec.meta.minDuration ?? 0.5;
-      const max = rec.spec.meta.maxDuration ?? 3600;
-      const duration = typeof preset.duration === 'number' ? clamp(preset.duration, min, max) : s.duration;
-      const loop = typeof preset.loop === 'boolean' ? preset.loop : s.loop;
-      const bgMode = preset.bgMode || s.bgMode;
-      const customW = preset.customW || s.customW;
-      const customH = preset.customH || s.customH;
-      const res = computeResolution(rec.spec, preset.resPresetId || s.resPresetId, customW, customH);
-
-      set({
-        params,
-        duration,
-        loop,
-        bgMode,
-        backdrop: preset.backdrop ? normalizeBackdrop(preset.backdrop) : s.backdrop,
-        customW,
-        customH,
-        resPresetId: res.effectivePresetId,
-        logicalW: res.logicalW,
-        logicalH: res.logicalH,
-        selectedPresetName: preset.name
-      });
-
-      scheduleMemorySave(s.activeId);
-      persistPrefs();
-      studioEngine.syncCanvasBackingSize();
-      studioEngine.audio.invalidateCache();
-      studioEngine.replay(true);
-    },
-
-    async deleteNamedPreset(name) {
-      const s = get();
-      if (!s.activeId || !name) return;
-      await studioEngine.bridge.deletePreset(s.activeId, name);
-      const nextList = (s.presetsByScene[s.activeId] || []).filter(p => p.name !== name);
-      set({
-        presetsByScene: { ...s.presetsByScene, [s.activeId]: nextList },
-        selectedPresetName: ''
-      });
-      get().showToast(I18N[s.lang].presetDeleted(name));
-    },
-
-    async importPresetsFromFile(file) {
-      const t = I18N[get().lang];
-      try {
-        const parsed = JSON.parse(await file.text()) as { presets?: Record<string, PresetEntry[]> } | Record<string, PresetEntry[]>;
-        const incoming =
-          parsed && typeof parsed === 'object' && 'presets' in parsed && parsed.presets && typeof parsed.presets === 'object'
-            ? parsed.presets
-            : (parsed as Record<string, PresetEntry[]>);
-        if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
-          throw new Error('Invalid JSON');
-        }
-
-        const { importedCount } = await studioEngine.bridge.importPresets(incoming);
-        const refreshed = await studioEngine.bridge.listAllPresets();
-        const installedIds = new Set(get().scenes.map(s => s.spec.meta.id));
-        const missingIds = Object.keys(incoming).filter(id => Array.isArray(incoming[id]) && incoming[id].length > 0 && !installedIds.has(id));
-
-        set({ presetsByScene: refreshed });
-        if (missingIds.length > 0) {
-          get().showToast(t.presetImportMissing(importedCount, missingIds.join(', ')));
-        } else {
-          get().showToast(t.presetImportOk(importedCount));
-        }
-      } catch {
-        get().showToast(t.presetImportErr, true);
-      }
-    },
-
-    exportPresetsJson() {
-      const payload = {
-        studio: 'SnoAkari Motion Studio',
-        version: 2,
-        exportedAt: new Date().toISOString(),
-        presets: get().presetsByScene
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'snoakari_presets.json';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => {
-        a.remove();
-        URL.revokeObjectURL(url);
-      }, 1000);
+    setExportModalOpen(exportModalOpen) {
+      set({ exportModalOpen });
     },
 
     async startExport(format) {
@@ -1049,7 +904,6 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         exportFormat: format,
         exportProgress: { phase: 'warmup', currentFrame: 0, totalFrames: 1, fps: 0, etaSec: 0 }
       });
-
       try {
         const result = await studioEngine.runExport(format, progress => {
           set({ exportProgress: progress });
@@ -1075,8 +929,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
     async revealLastExport() {
       const last = get().lastExport;
-      if (!last) return;
-      await get().revealExportPath(last.outputPath);
+      if (last) await get().revealExportPath(last.outputPath);
     },
 
     async revealExportPath(outputPath) {
@@ -1091,9 +944,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       try {
         await studioEngine.bridge.deleteExport(name);
         const last = get().lastExport;
-        if (last && last.relativePath.endsWith(`/${name}`)) {
-          set({ lastExport: null });
-        }
+        if (last && last.relativePath.endsWith(`/${name}`)) set({ lastExport: null });
         await get().refreshExportHistory();
         get().showToast(I18N[get().lang].deleteExportOk(name));
       } catch (err) {
@@ -1104,6 +955,349 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     async refreshExportHistory() {
       const exportHistory = await studioEngine.bridge.listExports().catch(() => get().exportHistory);
       set({ exportHistory });
+    },
+
+    // Dual-Layer Resources
+    setResourceScopeTab(resourceScopeTab) {
+      set({ resourceScopeTab });
+    },
+
+    async uploadAssetAndBind(fieldKey, file, kind, targetScope) {
+      const t = I18N[get().lang];
+      try {
+        const { meta, fontBuf } = await probeMediaFile(file, kind);
+        // Fonts default to common unless explicitly targeting project; other assets follow active project
+        const projectId =
+          targetScope === 'common'
+            ? null
+            : targetScope === 'project'
+              ? resolveActiveProjectId(get())
+              : kind === 'font'
+                ? null
+                : resolveActiveProjectId(get());
+
+        const record = await studioEngine.bridge.uploadAsset(file, kind, { ...meta, projectId });
+        set(st => ({
+          assets: [record, ...st.assets.filter(a => a.ref !== record.ref)]
+        }));
+
+        if (kind === 'font' && fontBuf && record.fontFamily) {
+          await studioEngine.registerUploadedFont(record, fontBuf);
+          get().setParam(fieldKey, `"${record.fontFamily}", sans-serif`);
+          get().showToast(t.fontLoaded(record.fontFamily));
+        } else {
+          get().setParam(fieldKey, record.ref);
+          if (kind === 'image') void studioEngine.media.ensureImage(record.ref).then(() => studioEngine.markDirty());
+          else if (kind === 'video') void studioEngine.video.ensureVideo(record.ref).then(() => studioEngine.markDirty());
+          else if (kind === 'subtitle') void studioEngine.subtitles.ensureSubtitles(record.ref).then(() => studioEngine.markDirty());
+          else if (kind === 'audio') {
+            void studioEngine.audioAnalysis.ensureAnalyzed(record.ref, fieldKey);
+            studioEngine.replay(true);
+          }
+        }
+      } catch (err) {
+        get().showToast(`${t.uploadErr}${err instanceof Error ? err.message : String(err)}`, true);
+      }
+    },
+
+    async uploadStandaloneResource(file, scope) {
+      const t = I18N[get().lang];
+      const kind = inferAssetKindFromFile(file);
+      if (!kind) {
+        get().showToast(`${t.uploadErr}Unsupported file type (${file.name})`, true);
+        return;
+      }
+      try {
+        const { meta, fontBuf } = await probeMediaFile(file, kind);
+        const projectId = scope === 'project' ? resolveActiveProjectId(get()) : null;
+        const record = await studioEngine.bridge.uploadAsset(file, kind, { ...meta, projectId });
+        set(st => ({
+          assets: [record, ...st.assets.filter(a => a.ref !== record.ref)]
+        }));
+        if (kind === 'font' && fontBuf && record.fontFamily) {
+          await studioEngine.registerUploadedFont(record, fontBuf);
+          get().showToast(t.fontLoaded(record.fontFamily));
+        } else {
+          get().showToast(`${record.name}`);
+        }
+      } catch (err) {
+        get().showToast(`${t.uploadErr}${err instanceof Error ? err.message : String(err)}`, true);
+      }
+    },
+
+    async promoteResourceToCommon(projectId, id) {
+      const t = I18N[get().lang];
+      try {
+        const res = await studioEngine.bridge.promoteAssetToCommon(projectId, id);
+        // Update live params & backdrop in memory if currently referencing oldRef
+        const curParams = { ...get().params };
+        let touched = false;
+        for (const [k, v] of Object.entries(curParams)) {
+          if (v === res.oldRef) {
+            curParams[k] = res.newRef;
+            touched = true;
+          }
+        }
+        if (touched) set({ params: curParams });
+        if (get().backdrop.source === res.oldRef) {
+          set(st => ({ backdrop: { ...st.backdrop, source: res.newRef } }));
+        }
+        await get().syncWorkspaceFromServer();
+        get().showToast(t.promotedToast(res.asset.name, res.updatedClips));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    async deleteResource(record) {
+      try {
+        await studioEngine.bridge.deleteAsset(record.id, record.scope === 'project' ? record.projectId : null);
+        set(st => ({ assets: st.assets.filter(a => a.ref !== record.ref) }));
+        get().showToast(I18N[get().lang].resourceDeleted(record.name));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    // Presets
+    openPresetModal(initialName = '') {
+      set({ presetModalOpen: true, presetModalInitialName: initialName });
+    },
+    closePresetModal() {
+      set({ presetModalOpen: false });
+    },
+
+    async saveNamedPreset(rawName) {
+      const s = get();
+      const name = rawName.trim().slice(0, 40);
+      if (!s.activeKey || !name) return;
+
+      const entry: PresetEntry = {
+        name,
+        params: { ...s.params },
+        duration: s.duration,
+        loop: s.loop,
+        bgMode: s.bgMode,
+        resPresetId: s.resPresetId,
+        customW: s.customW,
+        customH: s.customH,
+        backdrop: s.backdrop.source ? { ...s.backdrop } : undefined
+      };
+      const thumb = studioEngine.captureThumbnailDataUrl(320);
+      const saved = await studioEngine.bridge.savePreset(s.activeKey, entry, thumb);
+
+      const prevList = s.presetsByScene[s.activeKey] || [];
+      const idx = prevList.findIndex(p => p.name === saved.name);
+      const nextList = idx >= 0 ? prevList.map((p, i) => (i === idx ? saved : p)) : [...prevList, saved];
+
+      set({
+        presetsByScene: { ...s.presetsByScene, [s.activeKey]: nextList },
+        selectedPresetName: saved.name,
+        presetModalOpen: false
+      });
+      get().showToast(I18N[s.lang].presetSaved(saved.name));
+    },
+
+    applyNamedPreset(name) {
+      const s = get();
+      if (!s.activeKey) return;
+      if (!name) {
+        set({ selectedPresetName: '' });
+        return;
+      }
+      const rec = findLoadedClip(s.scenes, s.activeKey);
+      const preset = (s.presetsByScene[s.activeKey] || []).find(p => p.name === name);
+      if (!rec || !preset) return;
+
+      pushUndoSnapshot('__preset__', s.params);
+      const defaults = getDefaultsForScene(rec.spec);
+      const params = { ...defaults, ...(preset.params || {}) };
+      const min = rec.spec.meta.minDuration ?? 0.5;
+      const max = rec.spec.meta.maxDuration ?? 3600;
+      const duration = typeof preset.duration === 'number' ? clamp(preset.duration, min, max) : s.duration;
+      const loop = typeof preset.loop === 'boolean' ? preset.loop : s.loop;
+      const bgMode = preset.bgMode || s.bgMode;
+      const customW = preset.customW || s.customW;
+      const customH = preset.customH || s.customH;
+      const res = computeResolution(rec.spec, preset.resPresetId || s.resPresetId, customW, customH);
+
+      set({
+        params,
+        duration,
+        loop,
+        bgMode,
+        backdrop: preset.backdrop ? normalizeBackdrop(preset.backdrop) : s.backdrop,
+        customW,
+        customH,
+        resPresetId: res.effectivePresetId,
+        logicalW: res.logicalW,
+        logicalH: res.logicalH,
+        selectedPresetName: preset.name
+      });
+
+      scheduleMemorySave(s.activeKey);
+      persistPrefs();
+      studioEngine.syncCanvasBackingSize();
+      studioEngine.audio.invalidateCache();
+      studioEngine.replay(true);
+    },
+
+    async deleteNamedPreset(name) {
+      const s = get();
+      if (!s.activeKey || !name) return;
+      await studioEngine.bridge.deletePreset(s.activeKey, name);
+      const nextList = (s.presetsByScene[s.activeKey] || []).filter(p => p.name !== name);
+      set({
+        presetsByScene: { ...s.presetsByScene, [s.activeKey]: nextList },
+        selectedPresetName: ''
+      });
+      get().showToast(I18N[s.lang].presetDeleted(name));
+    },
+
+    async importPresetsFromFile(file) {
+      const t = I18N[get().lang];
+      try {
+        const parsed = JSON.parse(await file.text()) as
+          | { presets?: Record<string, PresetEntry[]> }
+          | Record<string, PresetEntry[]>;
+        const incoming =
+          parsed && typeof parsed === 'object' && 'presets' in parsed && parsed.presets && typeof parsed.presets === 'object'
+            ? parsed.presets
+            : (parsed as Record<string, PresetEntry[]>);
+        if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+          throw new Error('Invalid JSON');
+        }
+        const { importedCount } = await studioEngine.bridge.importPresets(incoming);
+        const refreshed = await studioEngine.bridge.listAllPresets();
+        set({ presetsByScene: refreshed });
+        get().showToast(t.presetImportOk(importedCount));
+      } catch {
+        get().showToast(t.presetImportErr, true);
+      }
+    },
+
+    exportPresetsJson() {
+      const payload = {
+        studio: 'SnoAkari Motion Studio',
+        version: 3,
+        exportedAt: new Date().toISOString(),
+        presets: get().presetsByScene
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'snoakari_presets.json';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 1000);
+    },
+
+    // Modular Packs
+    openPackModal(opts) {
+      set({ packModal: { open: true, ...opts } });
+    },
+    closePackModal() {
+      set(st => ({ packModal: { ...st.packModal, open: false } }));
+    },
+    async exportPack(opts) {
+      const t = I18N[get().lang];
+      try {
+        const res = await studioEngine.bridge.exportPack(opts);
+        set(st => ({ packModal: { ...st.packModal, open: false } }));
+        await get().refreshExportHistory();
+        get().showToast(t.packExportSuccess(res.fileName, res.clipCount, res.resourceCount));
+        void studioEngine.bridge.revealInExplorer(res.outputPath).catch(() => {});
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    async importPackFile(file, targetProjectId) {
+      const t = I18N[get().lang];
+      try {
+        const res = await studioEngine.bridge.importPack(file, { targetProjectId, conflictMode: 'rename' });
+        await get().syncWorkspaceFromServer();
+        if (res.projectId) {
+          set({ activeProjectFilter: res.projectId });
+        }
+        get().showToast(t.packImportSuccess(res.importedClips.length, res.importedResources));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    // Layout & Diagnostics
+    setLeftTab(leftTab) {
+      set({ leftTab });
+    },
+    setLeftWidth(w) {
+      set({ leftWidth: clamp(Math.round(w), 210, 420) });
+      persistPrefs();
+    },
+    setRightWidth(w) {
+      set({ rightWidth: clamp(Math.round(w), 260, 460) });
+      persistPrefs();
+    },
+    toggleLeftCollapsed() {
+      set(st => ({ leftCollapsed: !st.leftCollapsed }));
+      persistPrefs();
+    },
+    toggleRightCollapsed() {
+      set(st => ({ rightCollapsed: !st.rightCollapsed }));
+      persistPrefs();
+    },
+    setCommandPaletteOpen(commandPaletteOpen) {
+      set({ commandPaletteOpen });
+    },
+
+    pushDiagnostic(err) {
+      set(st => {
+        const existingIdx = st.diagnostics.findIndex(d => d.phase === err.phase && d.message === err.message);
+        if (existingIdx >= 0) {
+          const updated = [...st.diagnostics];
+          updated[existingIdx] = err;
+          return { diagnostics: updated };
+        }
+        return { diagnostics: [err, ...st.diagnostics].slice(0, 20) };
+      });
+    },
+    clearDiagnostics() {
+      set({ diagnostics: [], diagnosticsOpen: false });
+    },
+    setDiagnosticsOpen(diagnosticsOpen) {
+      set({ diagnosticsOpen });
+    },
+
+    buildAiDiagnosticContext() {
+      const s = get();
+      const rec = findLoadedClip(s.scenes, s.activeKey);
+      const proj = rec?.info.projectId ? s.projects.find(p => p.id === rec.info.projectId) : null;
+      const lines = [
+        '### SnoAkari Motion Studio · Context Snapshot',
+        `- **Project**: ${proj ? `${proj.name} (\`${proj.id}\`)` : 'Common Area'}`,
+        `- **Clip**: ${rec ? `${tLabel(rec.spec.meta.name, s.lang)} (\`${rec.info.scopeKey}\`)` : 'None'}`,
+        rec?.info.dirPath ? `- **Source Dir**: \`${rec.info.dirPath}\`` : '',
+        `- **Playhead**: ${studioEngine.getCurrentTime().toFixed(2)}s / ${s.duration.toFixed(2)}s (${s.logicalW}×${s.logicalH})`,
+        '',
+        '**Current Params**:',
+        '```json',
+        JSON.stringify(s.params, null, 2),
+        '```'
+      ].filter(Boolean);
+
+      if (s.diagnostics.length > 0) {
+        lines.push('', '**Errors**:');
+        for (const d of s.diagnostics) {
+          lines.push(`- [${d.phase}] ${d.message}`);
+          if (d.stack) {
+            lines.push('```', d.stack.split('\n').slice(0, 8).join('\n'), '```');
+          }
+        }
+      }
+      return lines.join('\n');
     }
   };
 });

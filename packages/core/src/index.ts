@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './lib/assetRef.js';
 export * from './lib/math.js';
 export * from './lib/typography.js';
 export * from './lib/audio.js';

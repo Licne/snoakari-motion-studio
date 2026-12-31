@@ -1,9 +1,22 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Grid3x3,
+  Maximize2,
+  Pause,
+  Play,
+  Repeat,
+  RotateCcw,
+  ZoomIn,
+  ZoomOut
+} from 'lucide-react';
 import type { BgMode, PreviewQuality } from '@snoakari/core';
 import { I18N, tLabel } from '../i18n/index.js';
 import { studioEngine } from '../engine/controller.js';
-import { useStudioStore } from '../store/useStudioStore.js';
+import { findLoadedClip, useStudioStore } from '../store/useStudioStore.js';
 import { BackdropPopover } from './BackdropPopover.js';
+import { RESOURCE_DRAG_MIME } from './ResourcesPanel.js';
 
 const BG_CHIPS: Array<{ id: BgMode; key: 'bgChecker' | 'bgDark' | 'bgLight' | 'bgGreen' | 'bgBlue' }> = [
   { id: 'checker', key: 'bgChecker' },
@@ -19,12 +32,29 @@ const QUALITY_CHIPS: Array<{ id: PreviewQuality; label?: string; key?: 'qualAuto
   { id: 'full', label: '100%' }
 ];
 
+function formatTimecode(sec: number): string {
+  const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const mins = Math.floor(safe / 60);
+  const rem = safe - mins * 60;
+  return mins > 0
+    ? `${String(mins).padStart(2, '0')}:${rem.toFixed(2).padStart(5, '0')}`
+    : `${safe.toFixed(2)}s`;
+}
+
 export const StageArea: React.FC = () => {
   const lang = useStudioStore(s => s.lang);
   const bgMode = useStudioStore(s => s.bgMode);
   const setBgMode = useStudioStore(s => s.setBgMode);
   const previewQuality = useStudioStore(s => s.previewQuality);
   const setPreviewQuality = useStudioStore(s => s.setPreviewQuality);
+  const stageZoom = useStudioStore(s => s.stageZoom);
+  const stagePanX = useStudioStore(s => s.stagePanX);
+  const stagePanY = useStudioStore(s => s.stagePanY);
+  const stageGuides = useStudioStore(s => s.stageGuides);
+  const setStageZoom = useStudioStore(s => s.setStageZoom);
+  const setStagePan = useStudioStore(s => s.setStagePan);
+  const resetStageView = useStudioStore(s => s.resetStageView);
+  const setStageGuides = useStudioStore(s => s.setStageGuides);
   const logicalW = useStudioStore(s => s.logicalW);
   const logicalH = useStudioStore(s => s.logicalH);
   const obsMode = useStudioStore(s => s.obsMode);
@@ -33,25 +63,38 @@ export const StageArea: React.FC = () => {
   const loop = useStudioStore(s => s.loop);
   const toggleLoop = useStudioStore(s => s.toggleLoop);
   const playing = useStudioStore(s => s.playing);
+  const exportFps = useStudioStore(s => s.exportFps);
   const scenes = useStudioStore(s => s.scenes);
-  const activeId = useStudioStore(s => s.activeId);
+  const activeKey = useStudioStore(s => s.activeKey);
   const isExporting = useStudioStore(s => s.isExporting);
   const exportFormat = useStudioStore(s => s.exportFormat);
   const exportProgress = useStudioStore(s => s.exportProgress);
   const cancelExport = useStudioStore(s => s.cancelExport);
+  const uploadBackdropAsset = useStudioStore(s => s.uploadBackdropAsset);
+  const bindBackdropRef = useStudioStore(s => s.bindBackdropRef);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sliderRef = useRef<HTMLInputElement | null>(null);
   const timeReadoutRef = useRef<HTMLSpanElement | null>(null);
+  const renderMsRef = useRef<HTMLSpanElement | null>(null);
   const shotReadoutRef = useRef<HTMLSpanElement | null>(null);
   const resumeAfterScrubRef = useRef(false);
   const isScrubbingRef = useRef(false);
+  const panDragRef = useRef<{ active: boolean; sx: number; sy: number; ox: number; oy: number }>({
+    active: false,
+    sx: 0,
+    sy: 0,
+    ox: 0,
+    oy: 0
+  });
+  const [isDropOver, setIsDropOver] = useState(false);
 
   const t = I18N[lang];
-  const activeSpec = scenes.find(s => s.spec.meta.id === activeId)?.spec ?? null;
-  const activeTitle = activeSpec ? tLabel(activeSpec.meta.name, lang) || activeSpec.meta.id : '—';
+  const activeRec = findLoadedClip(scenes, activeKey);
+  const activeSpec = activeRec?.spec ?? null;
+  const activeTitle = activeSpec ? tLabel(activeSpec.meta.name, lang) || activeRec?.info.id : '—';
   const sequenceShots = activeSpec?.sequence?.shots ?? [];
 
   // Mount canvas to engine once
@@ -62,15 +105,18 @@ export const StageArea: React.FC = () => {
     };
   }, []);
 
-  // Transient timeline subscription: updates slider, time & active shot readout at 60fps with ZERO React re-renders
+  // Transient 60fps timeline subscription (ZERO React re-renders during playback)
   useEffect(() => {
-    return studioEngine.subscribeTimeline(({ currentTime, duration: dur }) => {
+    return studioEngine.subscribeTimeline(({ currentTime, duration: dur, lastRenderMs }) => {
       if (sliderRef.current) {
         sliderRef.current.max = dur.toFixed(2);
         sliderRef.current.value = currentTime.toFixed(2);
       }
       if (timeReadoutRef.current) {
-        timeReadoutRef.current.textContent = `${currentTime.toFixed(2)}s / ${dur.toFixed(2)}s`;
+        timeReadoutRef.current.textContent = `${formatTimecode(currentTime)} / ${formatTimecode(dur)}`;
+      }
+      if (renderMsRef.current) {
+        renderMsRef.current.textContent = lastRenderMs > 0 ? `${lastRenderMs.toFixed(1)}ms` : '';
       }
       if (shotReadoutRef.current) {
         if (sequenceShots.length > 0) {
@@ -89,19 +135,19 @@ export const StageArea: React.FC = () => {
     });
   }, [sequenceShots, lang]);
 
-  // Keep canvas wrapper aspect-fitted inside stage viewport
+  // Fit canvas wrapper inside stage viewport
   useEffect(() => {
     const fit = () => {
       if (obsMode) return;
       const vp = viewportRef.current;
       const wrap = wrapperRef.current;
       if (!vp || !wrap) return;
-      const vw = vp.clientWidth;
-      const vh = vp.clientHeight;
-      if (!vw || !vh) return;
-      const scale = Math.min(vw / logicalW, vh / logicalH);
-      wrap.style.width = `${Math.floor(logicalW * scale)}px`;
-      wrap.style.height = `${Math.floor(logicalH * scale)}px`;
+      const vw = Math.max(60, vp.clientWidth - 24);
+      const vh = Math.max(60, vp.clientHeight - 24);
+      const baseScale = Math.min(vw / logicalW, vh / logicalH);
+      const effectiveScale = stageZoom > 0 ? baseScale * stageZoom : baseScale;
+      wrap.style.width = `${Math.floor(logicalW * effectiveScale)}px`;
+      wrap.style.height = `${Math.floor(logicalH * effectiveScale)}px`;
       if (previewQuality === 'auto') {
         studioEngine.syncCanvasBackingSize();
       }
@@ -115,7 +161,41 @@ export const StageArea: React.FC = () => {
       ro?.disconnect();
       window.removeEventListener('resize', fit);
     };
-  }, [logicalW, logicalH, obsMode, previewQuality]);
+  }, [logicalW, logicalH, obsMode, previewQuality, stageZoom]);
+
+  const cycleGuides = () => {
+    setStageGuides(stageGuides === 'none' ? 'safe' : stageGuides === 'safe' ? 'thirds' : 'none');
+  };
+
+  const handleViewportWheel = (e: React.WheelEvent) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const current = stageZoom > 0 ? stageZoom : 1;
+    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    setStageZoom(current * factor);
+  };
+
+  const handleStageDrop = (e: React.DragEvent) => {
+    setIsDropOver(false);
+    const resRaw = e.dataTransfer.getData(RESOURCE_DRAG_MIME);
+    if (resRaw) {
+      e.preventDefault();
+      try {
+        const parsed = JSON.parse(resRaw) as { ref: string; kind: string };
+        if (parsed.ref && (parsed.kind === 'image' || parsed.kind === 'video')) {
+          bindBackdropRef(parsed.ref, parsed.kind);
+        }
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      e.preventDefault();
+      void uploadBackdropAsset(file);
+    }
+  };
 
   const exportBannerText = (() => {
     if (!isExporting || !exportProgress) return '';
@@ -135,53 +215,191 @@ export const StageArea: React.FC = () => {
     );
   })();
 
+  const zoomLabel = stageZoom > 0 ? `${Math.round(stageZoom * 100)}%` : t.zoomFit;
+
   return (
-    <section className="stage-area">
-      <div className="stage-toolbar">
-        <div className="bg-switcher">
+    <section
+      data-obs-stage="true"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-[radial-gradient(circle_at_50%_45%,#14161e_0%,#0b0c0f_100%)]"
+    >
+      {/* Top Stage Toolbar */}
+      <div
+        data-obs-hide="true"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#252832]/80 bg-[#101116]/90 px-3 py-1.5 select-none"
+      >
+        <div className="flex flex-wrap items-center gap-1">
           {BG_CHIPS.map(c => (
             <button
               key={c.id}
               type="button"
-              className={`chip${bgMode === c.id ? ' active' : ''}`}
               onClick={() => setBgMode(c.id)}
+              className={`h-6 rounded-md border px-2 text-[11px] transition ${
+                bgMode === c.id
+                  ? 'border-[#6366f1]/55 bg-[#6366f1]/18 text-[#c7d2fe]'
+                  : 'border-[#252832] bg-[#17191f] text-[#8b90a0] hover:border-[#3c4152] hover:text-white'
+              }`}
             >
               {t[c.key]}
             </button>
           ))}
+          <div className="mx-1 h-4 w-px bg-[#252832]" />
           <BackdropPopover />
         </div>
 
-        <div className="stage-toolbar-right">
-          <div className="quality-switcher" role="group" aria-label="Preview Quality">
-            <span className="quality-label">{t.previewLabel}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Guides Toggle */}
+          <button
+            type="button"
+            onClick={cycleGuides}
+            title={t.guidesBtn}
+            className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] transition ${
+              stageGuides !== 'none'
+                ? 'border-[#6366f1]/55 bg-[#6366f1]/18 text-[#c7d2fe]'
+                : 'border-[#252832] bg-[#17191f] text-[#8b90a0] hover:border-[#3c4152] hover:text-white'
+            }`}
+          >
+            <Grid3x3 className="h-3 w-3" />
+            <span>{stageGuides === 'safe' ? 'Safe' : stageGuides === 'thirds' ? '3×3' : t.guidesBtn}</span>
+          </button>
+
+          {/* Zoom Controls */}
+          <div className="inline-flex items-center rounded-md border border-[#252832] bg-[#17191f] p-0.5">
+            <button
+              type="button"
+              onClick={() => setStageZoom((stageZoom > 0 ? stageZoom : 1) * 0.8)}
+              className="inline-flex h-5 w-5 items-center justify-center rounded text-[#8b90a0] hover:text-white"
+              title="Zoom Out"
+            >
+              <ZoomOut className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={resetStageView}
+              className="tabular-nums min-w-[40px] px-1 font-mono text-[10.5px] text-[#c7cbd8] hover:text-white"
+              title="Reset Fit"
+            >
+              {zoomLabel}
+            </button>
+            <button
+              type="button"
+              onClick={() => setStageZoom((stageZoom > 0 ? stageZoom : 1) * 1.25)}
+              className="inline-flex h-5 w-5 items-center justify-center rounded text-[#8b90a0] hover:text-white"
+              title="Zoom In"
+            >
+              <ZoomIn className="h-3 w-3" />
+            </button>
+            {(stageZoom > 0 || stagePanX !== 0 || stagePanY !== 0) && (
+              <button
+                type="button"
+                onClick={resetStageView}
+                className="inline-flex h-5 w-5 items-center justify-center rounded text-[#818cf8] hover:text-white"
+                title="Fit to Viewport"
+              >
+                <Maximize2 className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          {/* Preview Quality */}
+          <div className="inline-flex items-center gap-0.5 rounded-md border border-[#252832] bg-[#17191f] p-0.5">
             {QUALITY_CHIPS.map(q => (
               <button
                 key={q.id}
                 type="button"
-                className={`chip${previewQuality === q.id ? ' active' : ''}`}
                 onClick={() => setPreviewQuality(q.id)}
+                className={`h-5 rounded px-1.5 text-[10.5px] transition ${
+                  previewQuality === q.id
+                    ? 'bg-[#6366f1]/22 text-[#c7d2fe]'
+                    : 'text-[#8b90a0] hover:text-white'
+                }`}
               >
                 {q.key ? t[q.key] : q.label}
               </button>
             ))}
           </div>
-          <div className="stage-shortcut">{t.shortcutHint}</div>
         </div>
       </div>
 
-      <div className="stage-viewport" ref={viewportRef}>
+      {/* Interactive Canvas Viewport */}
+      <div
+        ref={viewportRef}
+        onWheel={handleViewportWheel}
+        onMouseDown={e => {
+          if (e.button === 1 || (e.button === 0 && e.altKey)) {
+            e.preventDefault();
+            panDragRef.current = { active: true, sx: e.clientX, sy: e.clientY, ox: stagePanX, oy: stagePanY };
+          }
+        }}
+        onMouseMove={e => {
+          if (!panDragRef.current.active) return;
+          setStagePan(
+            panDragRef.current.ox + (e.clientX - panDragRef.current.sx),
+            panDragRef.current.oy + (e.clientY - panDragRef.current.sy)
+          );
+        }}
+        onMouseUp={() => {
+          panDragRef.current.active = false;
+        }}
+        onMouseLeave={() => {
+          panDragRef.current.active = false;
+        }}
+        onDragOver={e => {
+          if (e.dataTransfer.types.includes(RESOURCE_DRAG_MIME) || e.dataTransfer.types.includes('Files')) {
+            e.preventDefault();
+            setIsDropOver(true);
+          }
+        }}
+        onDragLeave={() => setIsDropOver(false)}
+        onDrop={handleStageDrop}
+        className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 ${
+          isDropOver ? 'ring-2 ring-inset ring-[#6366f1]/70 bg-[#6366f1]/5' : ''
+        }`}
+      >
         <div
           ref={wrapperRef}
-          className={`canvas-wrapper bg-${bgMode}`}
-          style={{ aspectRatio: `${logicalW} / ${logicalH}` }}
+          data-obs-canvas-wrap="true"
+          className={`relative shrink-0 overflow-hidden rounded-lg border border-[#2a2d38] shadow-[0_24px_64px_rgba(0,0,0,0.62)] canvas-bg-${bgMode}`}
+          style={{
+            aspectRatio: `${logicalW} / ${logicalH}`,
+            transform: stagePanX || stagePanY ? `translate3d(${stagePanX}px, ${stagePanY}px, 0)` : undefined
+          }}
         >
-          <canvas ref={canvasRef} id="renderCanvas" width={1920} height={1080} />
+          <canvas ref={canvasRef} id="renderCanvas" width={1920} height={1080} className="block h-full w-full" />
+
+          {/* Non-exported Visual Guides Overlay */}
+          {!obsMode && stageGuides !== 'none' && (
+            <svg
+              className="pointer-events-none absolute inset-0 h-full w-full"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+            >
+              {stageGuides === 'safe' ? (
+                <>
+                  <rect x="5" y="5" width="90" height="90" fill="none" stroke="rgba(165,180,252,0.45)" strokeWidth="0.25" strokeDasharray="1.5 1.5" />
+                  <rect x="10" y="10" width="80" height="80" fill="none" stroke="rgba(52,211,153,0.45)" strokeWidth="0.25" />
+                  <line x1="50" y1="47" x2="50" y2="53" stroke="rgba(255,255,255,0.45)" strokeWidth="0.25" />
+                  <line x1="47" y1="50" x2="53" y2="50" stroke="rgba(255,255,255,0.45)" strokeWidth="0.25" />
+                </>
+              ) : (
+                <>
+                  <line x1="33.33" y1="0" x2="33.33" y2="100" stroke="rgba(255,255,255,0.28)" strokeWidth="0.22" />
+                  <line x1="66.66" y1="0" x2="66.66" y2="100" stroke="rgba(255,255,255,0.28)" strokeWidth="0.22" />
+                  <line x1="0" y1="33.33" x2="100" y2="33.33" stroke="rgba(255,255,255,0.28)" strokeWidth="0.22" />
+                  <line x1="0" y1="66.66" x2="100" y2="66.66" stroke="rgba(255,255,255,0.28)" strokeWidth="0.22" />
+                </>
+              )}
+            </svg>
+          )}
+
           {isExporting && (
-            <div className="rec-badge active">
-              <span className="rec-dot" />
-              <span>{exportBannerText}</span>
-              <button type="button" className="rec-cancel-btn" onClick={cancelExport}>
+            <div className="absolute left-3 top-3 flex items-center gap-2 rounded-full border border-red-500/55 bg-[#0f1014]/92 px-3 py-1 text-xs text-red-200 shadow-lg">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />
+              <span className="tabular-nums font-mono">{exportBannerText}</span>
+              <button
+                type="button"
+                onClick={cancelExport}
+                className="ml-1 rounded-full border border-red-500/45 bg-red-500/20 px-2 py-0.5 text-[11px] hover:bg-red-500/35"
+              >
                 {t.cancelExport}
               </button>
             </div>
@@ -189,42 +407,90 @@ export const StageArea: React.FC = () => {
         </div>
       </div>
 
-      <div className="playback-bar">
-        <button
-          type="button"
-          className="btn btn-primary btn-sm"
-          disabled={isExporting}
-          onClick={() => studioEngine.replay(true)}
-        >
-          {t.replay}
-        </button>
-        <button
-          type="button"
-          className="btn btn-sm"
-          disabled={isExporting}
-          onClick={() => studioEngine.togglePlayPause()}
-        >
-          {playing ? t.pause : t.resume}
-        </button>
-        <button
-          type="button"
-          className={`btn btn-sm${loop ? ' btn-active' : ''}`}
-          disabled={isExporting}
-          onClick={toggleLoop}
-        >
-          {loop ? t.loopOn : t.loopOff}
-        </button>
+      {/* Clean Playback Bar */}
+      <div
+        data-obs-hide="true"
+        className="flex shrink-0 items-center gap-2 border-t border-[#252832] bg-[#111216] px-3 py-2 select-none"
+      >
+        {/* Transport Controls */}
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => studioEngine.togglePlayPause()}
+            title={playing ? t.pause : t.resume}
+            className="inline-flex h-7 w-8 items-center justify-center rounded-md bg-[#6366f1] text-white transition hover:bg-[#5254e8] disabled:opacity-45"
+          >
+            {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+          </button>
 
-        <div className="timeline-wrap">
-          <div className="timeline-labels">
-            <span ref={timeReadoutRef}>0.00s / {duration.toFixed(2)}s</span>
-            <span className="timeline-title-right">
-              {sequenceShots.length > 0 && <span ref={shotReadoutRef} className="timeline-shot-readout" />}
-              <span>{activeTitle}</span>
-            </span>
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => studioEngine.replay(true)}
+            title={`${t.replay} (Shift+Space)`}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#252832] bg-[#17191f] text-[#c7cbd8] transition hover:border-[#3c4152] hover:text-white disabled:opacity-45"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => studioEngine.stepFrames(-1, exportFps)}
+            title="Prev Frame (←)"
+            className="inline-flex h-7 w-6 items-center justify-center rounded-md border border-[#252832] bg-[#17191f] text-[#9ea3b4] transition hover:border-[#3c4152] hover:text-white disabled:opacity-45"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => studioEngine.stepFrames(1, exportFps)}
+            title="Next Frame (→)"
+            className="inline-flex h-7 w-6 items-center justify-center rounded-md border border-[#252832] bg-[#17191f] text-[#9ea3b4] transition hover:border-[#3c4152] hover:text-white disabled:opacity-45"
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={toggleLoop}
+            title={loop ? t.loopOn : t.loopOff}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-md border transition disabled:opacity-45 ${
+              loop
+                ? 'border-[#6366f1]/55 bg-[#6366f1]/20 text-[#a5b4fc]'
+                : 'border-[#252832] bg-[#17191f] text-[#8b90a0] hover:text-white'
+            }`}
+          >
+            <Repeat className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {/* Scrubber + Optional Sequence Shot Strip */}
+        <div className="flex min-w-0 flex-1 flex-col gap-1 px-1">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[#8b90a0]">
+            <div className="flex items-center gap-2">
+              <span ref={timeReadoutRef} className="tabular-nums font-mono text-[#d6d9e4]">
+                0.00s / {duration.toFixed(2)}s
+              </span>
+              <span ref={renderMsRef} className="tabular-nums hidden font-mono text-[10px] text-[#696f82] sm:inline" />
+            </div>
+
+            <div className="flex min-w-0 items-center gap-2">
+              {sequenceShots.length > 0 && (
+                <span
+                  ref={shotReadoutRef}
+                  className="max-w-[200px] truncate rounded border border-[#6366f1]/35 bg-[#6366f1]/15 px-1.5 py-0.2 font-mono text-[10px] text-[#a5b4fc]"
+                />
+              )}
+              <span className="hidden truncate text-[11px] text-[#7a8094] md:inline">{activeTitle}</span>
+            </div>
           </div>
+
           {sequenceShots.length > 0 && duration > 0 && (
-            <div className="shot-timeline-track" role="group" aria-label="Sequence Shots">
+            <div className="relative h-4 overflow-hidden rounded border border-[#252832] bg-[#0c0d10]">
               {sequenceShots.map(sh => {
                 const leftPct = Math.min(100, Math.max(0, (sh.start / duration) * 100));
                 const widthPct = Math.min(100 - leftPct, Math.max(1.2, (sh.duration / duration) * 100));
@@ -234,23 +500,27 @@ export const StageArea: React.FC = () => {
                     key={sh.id}
                     type="button"
                     disabled={isExporting}
-                    className={`shot-seg${sh.index % 2 === 1 ? ' alt' : ''}`}
                     style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
                     title={`#${sh.index + 1} ${label} (${sh.start.toFixed(2)}s – ${sh.end.toFixed(2)}s)`}
                     onClick={() => {
                       studioEngine.pause();
                       studioEngine.seekTo(sh.start);
                     }}
+                    className={`absolute inset-y-0 truncate border-r border-[#0b0c0f] px-1.5 text-left text-[10px] text-[#e2e6f5] transition hover:bg-[#6366f1]/50 disabled:opacity-45 ${
+                      sh.index % 2 === 1 ? 'bg-[#818cf8]/20' : 'bg-[#6366f1]/28'
+                    }`}
                   >
-                    <span>{label}</span>
+                    {label}
                   </button>
                 );
               })}
             </div>
           )}
+
           <input
             ref={sliderRef}
             type="range"
+            className="studio-range"
             min={0}
             max={duration.toFixed(2)}
             step={0.01}
@@ -277,8 +547,11 @@ export const StageArea: React.FC = () => {
           />
         </div>
 
-        <div className="duration-inline">
-          <label htmlFor="durationInput">{t.duration}</label>
+        {/* Duration Input */}
+        <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-[#8b90a0]">
+          <label htmlFor="durationInput" className="hidden sm:inline">
+            {t.duration}
+          </label>
           <input
             id="durationInput"
             type="number"
@@ -291,6 +564,7 @@ export const StageArea: React.FC = () => {
               const v = parseFloat(e.target.value);
               if (Number.isFinite(v)) setDuration(v);
             }}
+            className="tabular-nums h-7 w-16 rounded-md border border-[#252832] bg-[#0c0d10] px-1.5 text-center font-mono text-xs text-white outline-none focus:border-[#6366f1]"
           />
           <span>s</span>
         </div>

@@ -5,19 +5,22 @@
 ## Current Status
 
 - **Active Branch**: `main`
-- **Latest Version**: `v1.2.0`（AGPL-3.0，Public）
-- **Working State**: Clean，全量通过 `npm run check` 及 V2.1/V2.2 自动化校验
+- **Latest Version**: `v1.3.0`（AGPL-3.0，Public）
+- **Working State**: Clean，全量通过 `npm run check` 及 v1.3 端到端自动化校验
 
 ## Recently Completed
 
-- 完成 **`v1.2.0`（V2.1 + V2.2 联合升级）**：
-  - **V2.1 视频组件与舞台参考底片**：服务端大文件流式 `Range`/`HEAD` 传输；`schema` 支持 `type: 'video'` 与 `lib.getVideoFrame()`（支持 Canvas 2D 与 WebGL2 `sampler2D` 纹理）；实时预览走 `<video>` + `requestVideoFrameCallback`，离线导出走 `mediabunny` (`CanvasSink` + `AudioBufferSink`) + WebCodecs `VideoDecoder` 帧精确抽帧与视频原声混音；舞台新增参考底片浮层（默认预览对位，可选合并导出并持久化）。
-  - **V2.2 超长片编排与音频/字幕工具链**：新增 `defineSequence(...)` + 独立 `WebGLResourceScope` 懒激活/自动回收 `ShotModule`、原生 `cut`/`crossfade`/`fade-black` 转场、30s 分块流式离线音频渲染与超长片任意点实时 seek、确定性 60Hz 包络/32 段 FFT `lib.audio`、SRT/VTT 字幕资产（`type: 'subtitle'` + `lib.subtitles`）及工作台分镜时间轴条。
-  - **配套 AI Skill**：内置 `skills/snoakari-motion-studio/`（`SKILL.md` + 零依赖 `studio-cli.mjs` + TS/GLSL 静态预检 `lint-scene.mjs` + 3 份按需参考手册）与 `.agents/skills.json` 自动发现配置。
+- 完成 **`v1.3.0`（模块化项目/双层资源存储 + 前端工作台全面重构 + 自由打包导入导出 + AI CLI 升级）**：
+  - **北极星原则与统一用语**：确立「最大化释放 AI 创意、绘制代码与审美能力，不分散注意力」为核心准则，统一 `项目 (Project)` / `公共区 (Common)` / `片段 (Clip)` / `资源 (Resource)` 用语；所有结构复杂度由 Server + `studio-cli` + UI 吸收。
+  - **对称模块化本地存储**：升级为 `workspace/projects/<id>/`（含 `project.json`、`clips/<id>/.studio/` 预设与记忆、本项目专属 `resources/`）+ 对称的 `workspace/common/`（公共片段与公共资源），启动时自动一次性迁移旧版 `workspace/scenes/`、`assets/`、`presets/`；内置示例 `demo-snoakari` 迁入 `workspace/common/clips/demo-snoakari/`。
+  - **双层资源协议 & 防断链**：新增 `asset://project/<projectId>/<id>` 与 `asset://common/<id>`（兼容旧 `asset://<id>`）；上传升级为流式落盘 + 视频自动 WebP 封面；支持「设为公共资源（自动重写引用）」与「跨项目移动片段（自动携带专属资源与 `.studio/` 预设）」。
+  - **单片段 / 整项目自由打包导入导出**：基于 `fflate` 实现 `.zip` 归档，自由组合「单片段 / 整项目 × 含/不含预设 × 含/不含关联资源」，导入时自动还原项目专属资源并哈希去重合并公共资源。
+  - **现代前端工作台重构**：引入 Tailwind CSS v4 + Radix UI + Lucide，重构模块化 Store（含参数 Undo/Redo），实现可拖拽调宽/折叠的左侧「项目切换 / 片段 / 双层资源库（支持拖拽绑定参数与底片）」、支持缩放/平移/安全框与 `Space` 播放暂停 + `←/→` 逐帧的舞台、独立 Export 弹窗、`Ctrl+K` 快捷切换与底部持久化 AI 报错诊断条（一键复制上下文给 AI）。
+  - **AI Skill & CLI 同步**：`studio-cli.mjs` 升级完整项目/片段/资源/打包原子命令；`SKILL.md` 保持精简聚焦创作，项目管理命令拆入按需加载的 `references/project-ops.md`。
 
 ## Next Suggested Starting Point
 
-- 按 [docs/ROADMAP.md](./docs/ROADMAP.md) 推进 V2.3（Shot 分段哈希缓存 + FFmpeg `concat -c copy` 增量重渲 & 非常规编码代理）或 V2.4（Agent CLI/MCP 自检闭环）
+- 按 [docs/ROADMAP.md](./docs/ROADMAP.md) 推进 V2.3（Shot 分段哈希缓存 + FFmpeg `concat -c copy` 增量重渲 & 代理）或 V2.4（Agent 视觉快照自检闭环 & 桌面端封装），或更换新的内置示例片段。
 
 ## Open Decisions / Notes
 

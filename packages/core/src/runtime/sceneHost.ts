@@ -1,4 +1,4 @@
-import type { SceneParams, SceneSpec, StageBackdropConfig, StudioLib } from '../types.js';
+import type { SceneDiagnosticError, SceneParams, SceneSpec, StageBackdropConfig, StudioLib } from '../types.js';
 import { clamp, ease, hexToRgb01, invLerp, lerp, prng, remap } from '../lib/math.js';
 import { fitFontSize, wrapText } from '../lib/typography.js';
 import { WebGLResourceScope } from '../lib/webgl.js';
@@ -79,6 +79,8 @@ export class SceneHost {
   private subtitles: SubtitleManager;
   private audioAnalysis: AudioAnalysisManager;
   private initializedFor: SceneSpec | null = null;
+  private errorListeners = new Set<(err: SceneDiagnosticError) => void>();
+  private lastErrorKey = '';
 
   constructor(
     media: AssetMediaManager,
@@ -92,16 +94,39 @@ export class SceneHost {
     this.audioAnalysis = audioAnalysis ?? new AudioAnalysisManager(media);
   }
 
+  onError(cb: (err: SceneDiagnosticError) => void): () => void {
+    this.errorListeners.add(cb);
+    return () => this.errorListeners.delete(cb);
+  }
+
+  private emitError(phase: SceneDiagnosticError['phase'], err: unknown, t?: number): void {
+    const message = err instanceof Error ? err.message : String(err);
+    const stack = err instanceof Error ? err.stack : undefined;
+    const key = `${phase}:${message}`;
+    if (key === this.lastErrorKey) return;
+    this.lastErrorKey = key;
+    const payload: SceneDiagnosticError = {
+      phase,
+      message,
+      stack,
+      t,
+      timestamp: Date.now()
+    };
+    for (const cb of this.errorListeners) cb(payload);
+  }
+
   getActiveScene(): SceneSpec | null {
     return this.activeScene;
   }
 
   async mountScene(scene: SceneSpec | null, logicalWidth: number, logicalHeight: number): Promise<void> {
+    this.lastErrorKey = '';
     if (this.activeScene) {
       try {
         this.activeScene.dispose?.();
       } catch (err) {
         console.warn('[SnoAkari] Scene dispose error:', err);
+        this.emitError('dispose', err);
       }
       this.webglScope.disposeAll();
     }
@@ -116,6 +141,7 @@ export class SceneHost {
           await scene.init({ width: logicalWidth, height: logicalHeight });
         } catch (err) {
           console.error('[SnoAkari] Scene init error:', err);
+          this.emitError('init', err);
         }
       }
       this.initializedFor = scene;
@@ -323,6 +349,7 @@ export class SceneHost {
       scene.render(ctx, t, duration, params, lib);
     } catch (err) {
       console.error('[SnoAkari] render error:', err);
+      this.emitError('render', err, t);
     }
     ctx.restore();
     ctx.setTransform(1, 0, 0, 1, 0, 0);

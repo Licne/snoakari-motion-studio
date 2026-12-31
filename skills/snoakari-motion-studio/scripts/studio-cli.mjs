@@ -1,16 +1,24 @@
 #!/usr/bin/env node
 /**
- * studio-cli.mjs — Zero-dependency CLI for AI agents interacting with local SnoAkari Motion Studio.
+ * studio-cli.mjs — Zero-dependency CLI for AI agents interacting with local SnoAkari Motion Studio (v1.3+).
  *
- * Usage:
+ * Creative Essentials:
  *   node studio-cli.mjs health
- *   node studio-cli.mjs capabilities
- *   node studio-cli.mjs scenes
- *   node studio-cli.mjs assets [--kind image|audio|font|video|subtitle]
- *   node studio-cli.mjs upload <file-path> [--kind auto|image|audio|font|video|subtitle] [--width N] [--height N] [--duration N] [--font-family NAME]
- *   node studio-cli.mjs state [--scene <id>]
- *   node studio-cli.mjs presets [--scene <id>]
- *   node studio-cli.mjs exports
+ *   node studio-cli.mjs clip create <id> [--name "Title"] [--project <projId>] [--template basic|shader|sequence]
+ *   node studio-cli.mjs resources [--project <projId>] [--scope all|project|common] [--kind image|audio|video|font|subtitle]
+ *   node studio-cli.mjs upload <file-path> [--project <projId>|common] [--kind auto|image|audio|video|font|subtitle]
+ *
+ * Project & Clip Organization (atomic server ops — never hand-edit JSON or mv folders):
+ *   node studio-cli.mjs project list
+ *   node studio-cli.mjs project create <name> [--id slug] [--desc "..."] [--width 1920] [--height 1080]
+ *   node studio-cli.mjs project update <projectId> [--name "..."] [--desc "..."] [--width N] [--height N]
+ *   node studio-cli.mjs project delete <projectId> [--mode move-to-common|delete-all]
+ *   node studio-cli.mjs clip list [--project <projId>|common]
+ *   node studio-cli.mjs clip move <scopeKey> --to <projectId|common>
+ *   node studio-cli.mjs clip delete <scopeKey>
+ *   node studio-cli.mjs resource promote <projectId> <assetId>
+ *   node studio-cli.mjs pack export --type clip|project [--project <projId>] [--clip <id>] [--no-presets] [--no-resources]
+ *   node studio-cli.mjs pack import <zip-path> [--project <projId>] [--conflict rename|overwrite]
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -123,26 +131,14 @@ async function apiJson(route, init) {
   }
 
   if (!res.ok) {
-    outJson(
-      {
-        ok: false,
-        status: res.status,
-        error: body?.error || `HTTP ${res.status}`,
-        url
-      },
-      1
-    );
+    outJson({ ok: false, status: res.status, error: body?.error || `HTTP ${res.status}`, url }, 1);
   }
   return body;
 }
 
 async function cmdHealth() {
   const data = await apiJson('/api/health');
-  outJson({
-    ...data,
-    apiUrl: API_BASE,
-    studioUrl: STUDIO_URL
-  });
+  outJson({ ...data, apiUrl: API_BASE, studioUrl: STUDIO_URL });
 }
 
 async function cmdCapabilities() {
@@ -150,25 +146,126 @@ async function cmdCapabilities() {
   outJson({ ok: true, capabilities: data });
 }
 
-async function cmdScenes() {
-  const data = await apiJson('/api/scenes');
-  outJson({ ok: true, count: (data.scenes || []).length, scenes: data.scenes || [] });
+async function cmdProjects(positional, flags) {
+  const sub = positional[1] || 'list';
+  if (sub === 'list') {
+    const data = await apiJson('/api/projects');
+    outJson({ ok: true, count: (data.projects || []).length, projects: data.projects || [] });
+  }
+  if (sub === 'create') {
+    const name = positional[2] || flags.name;
+    if (!name) outJson({ ok: false, error: 'Missing project name. Usage: project create <name>' }, 2);
+    const payload = {
+      id: flags.id,
+      name,
+      description: flags.desc || flags.description,
+      defaultWidth: flags.width ? Number(flags.width) : undefined,
+      defaultHeight: flags.height ? Number(flags.height) : undefined
+    };
+    const data = await apiJson('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    outJson({ ok: true, project: data.project });
+  }
+  if (sub === 'update') {
+    const id = positional[2];
+    if (!id) outJson({ ok: false, error: 'Missing projectId. Usage: project update <projectId> [--name ...]' }, 2);
+    const payload = {
+      name: flags.name,
+      description: flags.desc ?? flags.description,
+      defaultWidth: flags.width ? Number(flags.width) : undefined,
+      defaultHeight: flags.height ? Number(flags.height) : undefined
+    };
+    const data = await apiJson(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    outJson({ ok: true, project: data.project });
+  }
+  if (sub === 'delete') {
+    const id = positional[2];
+    if (!id) outJson({ ok: false, error: 'Missing projectId. Usage: project delete <projectId> [--mode move-to-common|delete-all]' }, 2);
+    const mode = flags.mode === 'delete-all' ? 'delete-all' : 'move-to-common';
+    await apiJson(`/api/projects/${encodeURIComponent(id)}?mode=${encodeURIComponent(mode)}`, { method: 'DELETE' });
+    outJson({ ok: true, deleted: id, mode });
+  }
+  outJson({ ok: false, error: `Unknown project subcommand: ${sub}` }, 2);
 }
 
-async function cmdAssets(flags) {
-  const kind = flags.kind ? `?kind=${encodeURIComponent(flags.kind)}` : '';
-  const data = await apiJson(`/api/assets${kind}`);
+async function cmdClips(positional, flags) {
+  const sub = positional[1] || 'list';
+  if (sub === 'list') {
+    const q = flags.project ? `?projectId=${encodeURIComponent(flags.project)}` : '';
+    const data = await apiJson(`/api/clips${q}`);
+    const clips = data.clips || data.scenes || [];
+    outJson({ ok: true, count: clips.length, clips, scenes: clips });
+  }
+  if (sub === 'create') {
+    const id = positional[2] || flags.id;
+    if (!id) outJson({ ok: false, error: 'Missing clip id. Usage: clip create <id> [--project <projId>] [--template basic|shader|sequence]' }, 2);
+    const projectId = flags.project && flags.project !== 'common' ? flags.project : null;
+    const data = await apiJson('/api/clips', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id,
+        name: flags.name || id,
+        projectId,
+        template: flags.template || 'basic'
+      })
+    });
+    const clip = data.clip;
+    outJson({
+      ok: true,
+      clip,
+      entryFile: path.join(clip.dirPath, 'index.ts'),
+      studioUrl: `${STUDIO_URL}/?scene=${encodeURIComponent(clip.scopeKey)}`
+    });
+  }
+  if (sub === 'move') {
+    const scopeKey = positional[2];
+    const target = flags.to ?? flags.project;
+    if (!scopeKey || target === undefined) {
+      outJson({ ok: false, error: 'Usage: clip move <scopeKey> --to <projectId|common>' }, 2);
+    }
+    const targetProjectId = target === 'common' || target === 'null' ? null : target;
+    const data = await apiJson('/api/clips/move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scopeKey, targetProjectId })
+    });
+    outJson({ ok: true, ...data });
+  }
+  if (sub === 'delete') {
+    const scopeKey = positional[2];
+    if (!scopeKey) outJson({ ok: false, error: 'Usage: clip delete <scopeKey>' }, 2);
+    await apiJson(`/api/clips?scopeKey=${encodeURIComponent(scopeKey)}`, { method: 'DELETE' });
+    outJson({ ok: true, deleted: scopeKey });
+  }
+  outJson({ ok: false, error: `Unknown clip subcommand: ${sub}` }, 2);
+}
+
+async function cmdResourcesList(flags) {
+  const qs = new URLSearchParams();
+  if (flags.scope) qs.set('scope', flags.scope);
+  if (flags.project && flags.project !== 'common') qs.set('projectId', flags.project);
+  else if (flags.project === 'common') qs.set('scope', 'common');
+  if (flags.kind) qs.set('kind', flags.kind);
+  const q = qs.toString() ? `?${qs.toString()}` : '';
+  const data = await apiJson(`/api/assets${q}`);
   const assets = (data.assets || []).map(a => ({
     ...a,
-    ref: `asset://${a.id}`
+    ref: a.ref || `asset://common/${a.id}`
   }));
-  outJson({ ok: true, count: assets.length, assets });
+  outJson({ ok: true, count: assets.length, resources: assets, assets });
 }
 
-async function cmdUpload(positional, flags) {
-  const filePath = positional[1];
+async function cmdUpload(filePath, flags) {
   if (!filePath) {
-    outJson({ ok: false, error: 'Missing <file-path>. Usage: studio-cli.mjs upload <file-path> [--kind image|audio|video|font|subtitle]' }, 2);
+    outJson({ ok: false, error: 'Missing <file-path>. Usage: upload <file-path> [--project <projId>|common] [--kind ...]' }, 2);
   }
   const abs = path.resolve(filePath);
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
@@ -178,7 +275,7 @@ async function cmdUpload(positional, flags) {
   const ext = path.extname(abs).toLowerCase();
   const kind = flags.kind && flags.kind !== 'auto' ? flags.kind : EXT_TO_KIND[ext];
   if (!kind) {
-    outJson({ ok: false, error: `Could not infer asset kind for extension "${ext}". Pass --kind image|audio|video|font|subtitle.` }, 2);
+    outJson({ ok: false, error: `Could not infer kind for "${ext}". Pass --kind image|audio|video|font|subtitle.` }, 2);
   }
 
   const bytes = fs.readFileSync(abs);
@@ -188,6 +285,7 @@ async function cmdUpload(positional, flags) {
   form.append('file', new Blob([bytes], { type: mime }), fileName);
   form.append('kind', kind);
 
+  if (flags.project && flags.project !== 'common') form.append('projectId', flags.project);
   if (flags.width) form.append('width', String(flags.width));
   if (flags.height) form.append('height', String(flags.height));
   if (flags.duration) form.append('duration', String(flags.duration));
@@ -196,27 +294,75 @@ async function cmdUpload(positional, flags) {
   if (flags['font-family']) {
     form.append('fontFamily', String(flags['font-family']));
   } else if (kind === 'font') {
-    const family = `Custom_${fileName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-    form.append('fontFamily', family);
+    form.append('fontFamily', `Custom_${fileName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_')}`);
   }
 
   const data = await apiJson('/api/assets', { method: 'POST', body: form });
   const asset = data.asset;
-  outJson({
-    ok: true,
-    ref: `asset://${asset.id}`,
-    asset
-  });
+  outJson({ ok: true, ref: asset.ref, resource: asset, asset });
+}
+
+async function cmdResource(positional, flags) {
+  const sub = positional[1] || 'list';
+  if (sub === 'list') return cmdResourcesList(flags);
+  if (sub === 'import' || sub === 'upload') return cmdUpload(positional[2], flags);
+  if (sub === 'promote') {
+    const projectId = positional[2] || flags.project;
+    const id = positional[3] || flags.id;
+    if (!projectId || !id) {
+      outJson({ ok: false, error: 'Usage: resource promote <projectId> <assetId>' }, 2);
+    }
+    const data = await apiJson('/api/assets/promote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId, id })
+    });
+    outJson({ ok: true, ...data });
+  }
+  outJson({ ok: false, error: `Unknown resource subcommand: ${sub}` }, 2);
+}
+
+async function cmdPack(positional, flags) {
+  const sub = positional[1];
+  if (sub === 'export') {
+    const targetType = flags.type === 'project' ? 'project' : 'clip';
+    const data = await apiJson('/api/packs/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetType,
+        projectId: flags.project && flags.project !== 'common' ? flags.project : null,
+        clipId: flags.clip,
+        includePresets: flags['no-presets'] !== 'true',
+        includeResources: flags['no-resources'] !== 'true'
+      })
+    });
+    outJson({ ok: true, pack: data });
+  }
+  if (sub === 'import') {
+    const zipPath = positional[2];
+    if (!zipPath) outJson({ ok: false, error: 'Usage: pack import <zip-path> [--project <projId>]' }, 2);
+    const abs = path.resolve(zipPath);
+    if (!fs.existsSync(abs)) outJson({ ok: false, error: `Pack not found: ${abs}` }, 2);
+    const form = new FormData();
+    form.append('file', new Blob([fs.readFileSync(abs)], { type: 'application/zip' }), path.basename(abs));
+    if (flags.project && flags.project !== 'common') form.append('targetProjectId', flags.project);
+    if (flags.conflict) form.append('conflictMode', flags.conflict);
+    const data = await apiJson('/api/packs/import', { method: 'POST', body: form });
+    outJson({ ok: true, ...data });
+  }
+  outJson({ ok: false, error: 'Usage: pack export|import ...' }, 2);
 }
 
 async function cmdState(flags) {
   const data = await apiJson('/api/state');
-  if (flags.scene) {
+  const key = flags.clip || flags.scene;
+  if (key) {
     outJson({
       ok: true,
-      sceneId: flags.scene,
+      clip: key,
       prefs: data.prefs || {},
-      memory: (data.memory && data.memory[flags.scene]) || null
+      memory: (data.memory && (data.memory[key] || data.memory[`common/${key}`])) || null
     });
   }
   outJson({ ok: true, ...data });
@@ -225,9 +371,10 @@ async function cmdState(flags) {
 async function cmdPresets(flags) {
   const data = await apiJson('/api/presets');
   const all = data.presets || {};
-  if (flags.scene) {
-    const list = all[flags.scene] || [];
-    outJson({ ok: true, sceneId: flags.scene, count: list.length, presets: list });
+  const key = flags.clip || flags.scene;
+  if (key) {
+    const list = all[key] || all[`common/${key}`] || [];
+    outJson({ ok: true, clip: key, count: list.length, presets: list });
   }
   outJson({ ok: true, presets: all });
 }
@@ -241,16 +388,19 @@ const { positional, flags } = parseArgs(process.argv.slice(2));
 const cmd = positional[0];
 
 if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
-  console.log(`SnoAkari Motion Studio CLI
-Commands:
-  health                                  Check Studio API status, workspace path, and FFmpeg support
-  capabilities                            Query FFmpeg / ProRes 4444 availability
-  scenes                                  List all discovered scenes in workspace/scenes/
-  assets [--kind <kind>]                  List uploaded assets and their asset://<id> refs
-  upload <file> [--kind <kind>]           Upload local image/audio/video/font/subtitle into Asset Vault
-  state [--scene <id>]                    Read user's current UI prefs, params, duration, and backdrop
-  presets [--scene <id>]                  List saved named presets
-  exports                                 List recent exported media files in workspace/exports/`);
+  console.log(`SnoAkari Motion Studio CLI (v1.3)
+Creative Essentials:
+  health                                        Check API status, workspace path & FFmpeg support
+  clip create <id> [--project <p>] [--template] Create a clip scaffold and return its index.ts path
+  resources [--project <p>] [--kind <k>]        List project & common resources with asset:// refs
+  upload <file> [--project <p>|common]          Upload local image/video/audio/font/subtitle resource
+
+Workspace Organization:
+  project list|create|update|delete             Manage Projects (workspace/projects/)
+  clip list|create|move|delete                  List, scaffold, move (auto-migrates resources), or delete Clips
+  resource list|import|promote                  Manage dual-layer Project & Common Resources
+  pack export|import                            Export/import modular .zip packs (presets & resources optional)
+  state|presets|exports|capabilities            Inspect UI state, presets, rendered exports, and FFmpeg`);
   process.exit(0);
 }
 
@@ -261,14 +411,29 @@ switch (cmd) {
   case 'capabilities':
     await cmdCapabilities();
     break;
-  case 'scenes':
-    await cmdScenes();
+  case 'project':
+  case 'projects':
+    await cmdProjects(positional, flags);
     break;
+  case 'clip':
+  case 'clips':
+    await cmdClips(positional, flags);
+    break;
+  case 'scenes':
+    await cmdClips(['clip', 'list'], flags);
+    break;
+  case 'resources':
   case 'assets':
-    await cmdAssets(flags);
+    await cmdResourcesList(flags);
+    break;
+  case 'resource':
+    await cmdResource(positional, flags);
     break;
   case 'upload':
-    await cmdUpload(positional, flags);
+    await cmdUpload(positional[1], flags);
+    break;
+  case 'pack':
+    await cmdPack(positional, flags);
     break;
   case 'state':
     await cmdState(flags);

@@ -40,6 +40,12 @@
   - 音频支持 **30s 分块流式离线渲染**、超长片任意时间点实时 seek 播放（`scheduleAudioWindow`），以及全局配音/BGM/SRT（`type: 'subtitle'` + `lib.subtitles`）时间锚点对齐；
   - 支持离线确定性 60Hz 音频包络与 32 段对数 FFT 频谱分析注入 `lib.audio`。
 
+### V2.2.5 · 模块化本地工作台与前端全面重构（已于 `v1.3.0` 完成）
+- [x] **统一领域模型与对称模块化存储**：确立 `项目 (Project)` / `公共区 (Common)` / `片段 (Clip)` / `资源 (Resource)` 架构，物理收拢为 `workspace/projects/<id>/`（内含 `project.json`、`clips/<id>/.studio/` 预设记忆、专属 `resources/`）与完全对称的 `workspace/common/`，并内置一次性旧目录自动平滑迁移。
+- [x] **双层资源协议与零断链迁移**：`asset://project/<projectId>/<id>` + `asset://common/<id>`（兼容旧 `asset://<id>`），支持流式大文件上传、视频自动封面、一键提升为公共资源（自动重写引用）、跨项目移动片段自动携带专属资源。
+- [x] **单片段 / 整项目自由打包导入导出**：基于 `fflate` 实现自包含 `.zip` 归档（独立勾选含/不含预设 × 含/不含关联资源，自动收集并去重还原项目与公共资源）。
+- [x] **现代前端工作台重构**：引入 Tailwind CSS v4 + Radix UI + Lucide，拆分 Zustand Store，实现可拖拽改宽/折叠的左侧「项目 / 片段 / 双层资源库」面板（支持资源拖拽绑定参数与底片）、画布缩放/平移/参考线、独立导出弹窗、参数分组与撤销重做、`Ctrl+K` 快速切换、底部持久化 AI 报错诊断栏（一键复制上下文给 AI），并同步升级 `studio-cli` 与分层 Skill。
+
 ### V2.3 · 可选本机 FFmpeg 后端与分段缓存拼接
 - 探测本机（或后续桌面 Sidecar）FFmpeg：
   - 一键直出 **ProRes 4444 (.mov 透明)** 与高规格 MP4 (H.264/HEVC)；

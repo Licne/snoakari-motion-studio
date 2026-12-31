@@ -2,11 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { I18N } from './i18n/index.js';
 import { studioEngine } from './engine/controller.js';
 import { useStudioStore } from './store/useStudioStore.js';
+import { ErrorBoundary } from './components/ErrorBoundary.js';
 import { Header } from './components/Header.js';
-import { LibraryPanel } from './components/LibraryPanel.js';
+import { LeftDock } from './components/LeftDock.js';
 import { StageArea } from './components/StageArea.js';
 import { InspectorPanel } from './components/InspectorPanel.js';
+import { DiagnosticsBar } from './components/DiagnosticsBar.js';
+import { ExportModal } from './components/ExportModal.js';
 import { PresetModal } from './components/PresetModal.js';
+import { ProjectModal } from './components/ProjectModal.js';
+import { ClipCreateModal } from './components/ClipCreateModal.js';
+import { PackModal } from './components/PackModal.js';
+import { CommandPalette } from './components/CommandPalette.js';
 import { SplashOverlay } from './components/SplashOverlay.js';
 
 declare global {
@@ -17,11 +24,15 @@ declare global {
 
 export const App: React.FC = () => {
   const boot = useStudioStore(s => s.boot);
-  const refreshSceneList = useStudioStore(s => s.refreshSceneList);
+  const syncWorkspaceFromServer = useStudioStore(s => s.syncWorkspaceFromServer);
   const hotReloadScene = useStudioStore(s => s.hotReloadScene);
   const lang = useStudioStore(s => s.lang);
   const obsMode = useStudioStore(s => s.obsMode);
   const setObsMode = useStudioStore(s => s.setObsMode);
+  const setLeftWidth = useStudioStore(s => s.setLeftWidth);
+  const setRightWidth = useStudioStore(s => s.setRightWidth);
+  const leftCollapsed = useStudioStore(s => s.leftCollapsed);
+  const rightCollapsed = useStudioStore(s => s.rightCollapsed);
   const toast = useStudioStore(s => s.toast);
 
   const [showObsToast, setShowObsToast] = useState(false);
@@ -33,7 +44,6 @@ export const App: React.FC = () => {
     void boot();
   }, [boot]);
 
-  // Keep <html lang> & body.obs-mode synced
   useEffect(() => {
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
   }, [lang]);
@@ -48,15 +58,46 @@ export const App: React.FC = () => {
     setShowObsToast(false);
   }, [obsMode]);
 
-  // Global keyboard shortcuts (Space: Replay, Escape: Exit Clean View)
+  // Global keyboard shortcuts:
+  // Space: Play/Pause | Shift+Space: Replay | Left/Right: Step Frame | 0: Jump 0s
+  // Ctrl+K: Command Palette | Ctrl+Z / Ctrl+Shift+Z: Undo/Redo Params | Esc: Exit Clean View
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        const st = useStudioStore.getState();
+        st.setCommandPaletteOpen(!st.commandPaletteOpen);
+        return;
+      }
+
       const tag = (document.activeElement?.tagName || '').toUpperCase();
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !inInput) {
+        e.preventDefault();
+        const st = useStudioStore.getState();
+        if (e.shiftKey) st.redoParam();
+        else st.undoParam();
+        return;
+      }
+
+      if (inInput) return;
+      const st = useStudioStore.getState();
+
       if (e.code === 'Space') {
         e.preventDefault();
-        studioEngine.replay(true);
-      } else if (e.code === 'Escape' && useStudioStore.getState().obsMode) {
+        if (e.shiftKey) studioEngine.replay(true);
+        else studioEngine.togglePlayPause();
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        studioEngine.stepFrames(e.shiftKey ? -10 : -1, st.exportFps);
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        studioEngine.stepFrames(e.shiftKey ? 10 : 1, st.exportFps);
+      } else if (e.key === '0') {
+        studioEngine.pause();
+        studioEngine.seekTo(0);
+      } else if (e.code === 'Escape' && st.obsMode) {
         setObsMode(false);
       }
     };
@@ -64,51 +105,128 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [setObsMode]);
 
-  // In-place Vite HMR + Server SSE scene discovery listeners
+  // Live Vite HMR (instant code reload) + Server SSE (live sync for AI CLI / external project & resource ops)
   useEffect(() => {
+    const cleanups: Array<() => void> = [];
+
     if (import.meta.hot) {
-      const onSceneUpdate = (data: { sceneId: string; ts: number }) => {
-        if (data?.sceneId) void hotReloadScene(data.sceneId, data.ts || Date.now());
+      const onSceneUpdate = (data: { scopeKey?: string; sceneId?: string; ts?: number }) => {
+        const key = data?.scopeKey || data?.sceneId;
+        if (key) void hotReloadScene(key, data.ts || Date.now());
       };
       const onScenesChanged = () => {
-        void refreshSceneList();
+        void syncWorkspaceFromServer();
       };
       import.meta.hot.on('snoakari:scene-update', onSceneUpdate);
       import.meta.hot.on('snoakari:scenes-changed', onScenesChanged);
-      return () => {
+      cleanups.push(() => {
         import.meta.hot?.off('snoakari:scene-update', onSceneUpdate);
         import.meta.hot?.off('snoakari:scenes-changed', onScenesChanged);
-      };
+      });
     }
 
-    // Production fallback: listen to server chokidar SSE
     const es = new EventSource('/api/events');
-    es.addEventListener('scenes-changed', () => {
-      void refreshSceneList();
+    const onWorkspaceChanged = () => {
+      void syncWorkspaceFromServer();
+    };
+    es.addEventListener('workspace-changed', onWorkspaceChanged);
+    cleanups.push(() => {
+      es.removeEventListener('workspace-changed', onWorkspaceChanged);
+      es.close();
     });
-    return () => es.close();
-  }, [hotReloadScene, refreshSceneList]);
+
+    return () => {
+      for (const fn of cleanups) fn();
+    };
+  }, [hotReloadScene, syncWorkspaceFromServer]);
+
+  const startResizeLeft = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = useStudioStore.getState().leftWidth;
+    const onMove = (ev: MouseEvent) => setLeftWidth(startW + (ev.clientX - startX));
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startResizeRight = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = useStudioStore.getState().rightWidth;
+    const onMove = (ev: MouseEvent) => setRightWidth(startW - (ev.clientX - startX));
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   return (
-    <>
-      <SplashOverlay />
-      <Header />
-      <main className="studio-layout">
-        <LibraryPanel />
-        <StageArea />
-        <InspectorPanel />
-      </main>
+    <ErrorBoundary>
+      <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#0b0c0f] text-[#eceef4]">
+        <SplashOverlay />
+        <Header />
 
-      <div className={`obs-toast${showObsToast ? ' show' : ''}`}>{t.obsToast}</div>
-      <div
-        className={`studio-toast${toast ? ' show' : ''}${toast?.isError ? ' is-error' : ''}`}
-        role="status"
-        aria-live="polite"
-      >
-        {toast?.message ?? ''}
+        <main className="flex min-h-0 flex-1 overflow-hidden">
+          <LeftDock />
+          {!leftCollapsed && (
+            <div
+              data-obs-hide="true"
+              onMouseDown={startResizeLeft}
+              className="w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[#6366f1]/45"
+            />
+          )}
+
+          <StageArea />
+
+          {!rightCollapsed && (
+            <div
+              data-obs-hide="true"
+              onMouseDown={startResizeRight}
+              className="w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[#6366f1]/45"
+            />
+          )}
+          <InspectorPanel />
+        </main>
+
+        <DiagnosticsBar />
+
+        {/* OBS Toast */}
+        <div
+          className={`pointer-events-none fixed right-4 top-4 z-[9999] rounded-lg border border-[#2f3340] bg-[#121318]/90 px-3 py-1.5 text-xs text-white transition ${
+            obsMode && showObsToast ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
+          {t.obsToast}
+        </div>
+
+        {/* Studio Toast */}
+        <div
+          role="status"
+          aria-live="polite"
+          className={`pointer-events-none fixed bottom-10 right-4 z-[9998] max-w-md rounded-lg border px-3.5 py-2 text-xs shadow-2xl transition-all duration-200 ${
+            toast ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0'
+          } ${
+            toast?.isError
+              ? 'border-red-500/60 bg-[#1f1215]/95 text-red-200'
+              : 'border-[#6366f1]/45 bg-[#15171e]/95 text-[#eceef4]'
+          }`}
+        >
+          {toast?.message ?? ''}
+        </div>
+
+        <ExportModal />
+        <PresetModal />
+        <ProjectModal />
+        <ClipCreateModal />
+        <PackModal />
+        <CommandPalette />
       </div>
-
-      <PresetModal />
-    </>
+    </ErrorBoundary>
   );
 };

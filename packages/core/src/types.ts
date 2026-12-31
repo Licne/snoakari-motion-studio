@@ -165,6 +165,8 @@ export interface SelectOption {
 export interface SchemaField {
   key: string;
   label?: LocalizedText;
+  description?: LocalizedText;
+  group?: LocalizedText;
   type?: SchemaFieldType;
   default?: unknown;
   placeholder?: LocalizedText;
@@ -181,6 +183,7 @@ export interface SchemaField {
 export interface SceneMeta {
   id: string;
   name: LocalizedText;
+  project?: string;
   category?: LocalizedText;
   description?: LocalizedText;
   width?: number;
@@ -460,15 +463,39 @@ export function defineScene<TParams extends SceneParams = SceneParams>(spec: Sce
   return spec;
 }
 
+export type ResourceScopeKind = 'common' | 'project';
+
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  description?: string;
+  defaultWidth?: number;
+  defaultHeight?: number;
+  defaultFps?: ExportFps;
+  clipOrder?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SceneEntryInfo {
   id: string;
+  /** Globally unique clip key: `common/<id>` or `project/<projectId>/<id>` */
+  scopeKey: string;
+  /** `null` means Common area; string means Project ID */
+  projectId: string | null;
   kind: 'module' | 'legacy';
   entry: string;
   legacyAssets: string[];
+  dirPath?: string;
 }
+
+export type ClipEntryInfo = SceneEntryInfo;
 
 export interface AssetRecord {
   id: string;
+  scope: ResourceScopeKind;
+  projectId?: string;
+  ref: string;
   kind: AssetKind;
   name: string;
   mime: string;
@@ -476,6 +503,7 @@ export interface AssetRecord {
   hash: string;
   ext: string;
   url: string;
+  thumbUrl?: string;
   width?: number;
   height?: number;
   duration?: number;
@@ -483,6 +511,41 @@ export interface AssetRecord {
   hasAudio?: boolean;
   fontFamily?: string;
   createdAt: string;
+}
+
+export interface SceneDiagnosticError {
+  phase: 'init' | 'prepareFrame' | 'render' | 'dispose' | 'hmr';
+  message: string;
+  stack?: string;
+  t?: number;
+  timestamp: number;
+}
+
+export interface PackExportOptions {
+  targetType: 'clip' | 'project';
+  projectId?: string | null;
+  clipId?: string;
+  includePresets: boolean;
+  includeResources: boolean;
+}
+
+export interface PackExportResult {
+  fileName: string;
+  relativePath: string;
+  outputPath: string;
+  bytes: number;
+  clipCount: number;
+  presetCount: number;
+  resourceCount: number;
+}
+
+export interface PackImportResult {
+  targetType: 'clip' | 'project';
+  projectId: string | null;
+  projectName?: string;
+  importedClips: string[];
+  importedResources: number;
+  importedPresets: number;
 }
 
 export interface SceneMemory {
@@ -509,6 +572,11 @@ export interface GlobalPrefs {
   exportScale?: ExportScale;
   exportMoreOpen?: boolean;
   lastSceneId?: string | null;
+  lastProjectFilter?: string;
+  leftWidth?: number;
+  rightWidth?: number;
+  leftCollapsed?: boolean;
+  rightCollapsed?: boolean;
 }
 
 export interface PresetEntry {
@@ -585,14 +653,51 @@ export interface ExportProgress {
  * Abstract host bridge: V1 uses local HTTP (Hono), V2 can swap to Tauri/Electron IPC without touching UI/Core.
  */
 export interface StudioBridge {
+  listProjects(): Promise<ProjectRecord[]>;
+  createProject(input: {
+    id?: string;
+    name: string;
+    description?: string;
+    defaultWidth?: number;
+    defaultHeight?: number;
+    defaultFps?: ExportFps;
+  }): Promise<ProjectRecord>;
+  updateProject(
+    projectId: string,
+    patch: Partial<Pick<ProjectRecord, 'name' | 'description' | 'defaultWidth' | 'defaultHeight' | 'defaultFps' | 'clipOrder'>>
+  ): Promise<ProjectRecord>;
+  deleteProject(projectId: string, mode: 'move-to-common' | 'delete-all'): Promise<void>;
+
   listScenes(): Promise<SceneEntryInfo[]>;
-  listAssets(kind?: AssetKind): Promise<AssetRecord[]>;
+  createClip(input: {
+    id: string;
+    name?: string;
+    projectId?: string | null;
+    template?: 'basic' | 'shader' | 'sequence';
+  }): Promise<SceneEntryInfo>;
+  moveClip(scopeKey: string, targetProjectId: string | null): Promise<{ entry: SceneEntryInfo; migratedResources: number }>;
+  deleteClip(scopeKey: string): Promise<void>;
+
+  listAssets(opts?: { scope?: 'all' | 'common' | 'project'; projectId?: string; kind?: AssetKind }): Promise<AssetRecord[]>;
   uploadAsset(
     file: File,
     kind: AssetKind,
-    meta?: { width?: number; height?: number; duration?: number; fps?: number; hasAudio?: boolean; fontFamily?: string }
+    meta?: {
+      width?: number;
+      height?: number;
+      duration?: number;
+      fps?: number;
+      hasAudio?: boolean;
+      fontFamily?: string;
+      thumbDataUrl?: string;
+      projectId?: string | null;
+    }
   ): Promise<AssetRecord>;
-  deleteAsset(id: string): Promise<void>;
+  promoteAssetToCommon(
+    projectId: string,
+    id: string
+  ): Promise<{ asset: AssetRecord; oldRef: string; newRef: string; updatedClips: number }>;
+  deleteAsset(id: string, projectId?: string | null): Promise<void>;
   resolveAssetUrl(refOrSrc: string): string;
   getWorkspaceState(): Promise<WorkspaceStatePayload>;
   saveWorkspacePrefs(prefs: GlobalPrefs): Promise<void>;
@@ -603,6 +708,11 @@ export interface StudioBridge {
   savePreset(sceneId: string, entry: PresetEntry, thumbDataUrl?: string): Promise<PresetEntry>;
   deletePreset(sceneId: string, name: string): Promise<void>;
   importPresets(presets: Record<string, PresetEntry[]>): Promise<{ importedCount: number }>;
+  exportPack(opts: PackExportOptions): Promise<PackExportResult>;
+  importPack(
+    file: File,
+    opts?: { targetProjectId?: string | null; conflictMode?: 'rename' | 'overwrite' }
+  ): Promise<PackImportResult>;
   startExportJob(req: ExportStartRequest): Promise<ExportJobStartResult>;
   writeExportChunk(jobId: string, data: Uint8Array, offset?: number): Promise<void>;
   writeExportFrame(jobId: string, frameIndex: number, pngBytes: Uint8Array): Promise<void>;
