@@ -188,6 +188,12 @@ void main() {
       if (typeof HTMLImageElement !== 'undefined' && val instanceof HTMLImageElement) {
         return val.complete && val.naturalWidth > 0;
       }
+      if (typeof HTMLVideoElement !== 'undefined' && val instanceof HTMLVideoElement) {
+        return val.readyState >= 2 && val.videoWidth > 0 && val.videoHeight > 0;
+      }
+      if (typeof VideoFrame !== 'undefined' && val instanceof VideoFrame) {
+        return val.displayWidth > 0 && val.displayHeight > 0;
+      }
       if (typeof HTMLCanvasElement !== 'undefined' && val instanceof HTMLCanvasElement) {
         return val.width > 0 && val.height > 0;
       }

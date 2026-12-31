@@ -47,8 +47,8 @@ for (const entry of entries) {
 
     if (tsEntry) {
       const content = fs.readFileSync(tsEntry, 'utf8');
-      if (!content.includes('export default') && !content.includes('defineScene')) {
-        console.warn(`[scene:check] WARN: ${entry.name}/${path.basename(tsEntry)} should export default defineScene(...)`);
+      if (!content.includes('export default') && !content.includes('defineScene') && !content.includes('defineSequence')) {
+        console.warn(`[scene:check] WARN: ${entry.name}/${path.basename(tsEntry)} should export default defineScene(...) or defineSequence(...)`);
       }
       if (tsEntry.endsWith('.js') || tsEntry.endsWith('.mjs')) {
         try {

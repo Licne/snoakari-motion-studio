@@ -113,7 +113,9 @@ export const LibraryPanel: React.FC = () => {
             const isPinned = pinnedSet.has(spec.meta.id);
             const durText = `${(spec.meta.defaultDuration || 5).toFixed(1)}s`;
             const hasLoop = Boolean(spec.meta.defaultLoop);
-            const hasAudio = typeof spec.scheduleAudio === 'function';
+            const hasAudio =
+              typeof spec.scheduleAudio === 'function' || typeof spec.scheduleAudioWindow === 'function';
+            const shotCount = spec.sequence?.shots?.length ?? 0;
 
             return (
               <div
@@ -147,6 +149,7 @@ export const LibraryPanel: React.FC = () => {
                 <div className="scene-item-meta">
                   <span className="scene-item-cat">{cat}</span>
                   <span className="scene-item-badge">{durText}</span>
+                  {shotCount > 0 && <span className="scene-item-badge scene-seq-tag">{t.seqShotsBadge(shotCount)}</span>}
                   {info.kind === 'legacy' && <span className="scene-item-badge scene-legacy-tag">legacy</span>}
                   {hasLoop && (
                     <span className="scene-item-badge" title="Loop">

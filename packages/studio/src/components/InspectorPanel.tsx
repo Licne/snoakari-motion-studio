@@ -133,7 +133,7 @@ const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets }) => {
         </div>
       )}
 
-      {(type === 'image' || type === 'audio') && (() => {
+      {(type === 'image' || type === 'audio' || type === 'video' || type === 'subtitle') && (() => {
         const strVal = typeof value === 'string' ? value : '';
         const resolvedUrl = studioEngine.media.resolveSrc(strVal);
         const matchingAssets = assets.filter(a => a.kind === type);
@@ -144,26 +144,77 @@ const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets }) => {
           { value: '', label: t.reuseAsset },
           ...matchingAssets.map(a => ({
             value: `asset://${a.id}`,
-            label: a.name,
+            label:
+              type === 'video' && a.width && a.height
+                ? `${a.name} (${a.width}×${a.height}${a.duration ? ` · ${a.duration.toFixed(1)}s` : ''})`
+                : a.name,
             thumbUrl: type === 'image' ? a.url : undefined
           }))
         ];
 
+        const emptyIcon =
+          type === 'image'
+            ? '🖼'
+            : type === 'video'
+              ? resolvedUrl
+                ? '🎬'
+                : '🎞'
+              : type === 'subtitle'
+                ? '📝'
+                : resolvedUrl
+                  ? '🎵'
+                  : '🔇';
+
+        const uploadLabel =
+          type === 'image'
+            ? t.chooseImage
+            : type === 'video'
+              ? t.chooseVideo
+              : type === 'subtitle'
+                ? t.chooseSubtitle
+                : t.chooseAudio;
+
+        const acceptAttr =
+          type === 'image'
+            ? 'image/*'
+            : type === 'video'
+              ? 'video/mp4,video/webm,video/quicktime,video/*'
+              : type === 'subtitle'
+                ? '.srt,.vtt,text/plain'
+                : 'audio/*';
+
+        const fallbackStatusText = resolvedUrl
+          ? type === 'image'
+            ? t.imageLoaded
+            : type === 'video'
+              ? t.videoLoaded
+              : type === 'subtitle'
+                ? t.subtitleLoaded
+                : t.audioLoaded
+          : type === 'image'
+            ? t.noImage
+            : type === 'video'
+              ? t.noVideo
+              : type === 'subtitle'
+                ? t.noSubtitle
+                : t.noAudio;
+
+        const assetSubInfo =
+          currentAsset && type === 'video' && currentAsset.width && currentAsset.height
+            ? `${currentAsset.name} (${currentAsset.width}×${currentAsset.height}${currentAsset.duration ? ` · ${currentAsset.duration.toFixed(1)}s` : ''})`
+            : currentAsset?.name;
+
         return (
           <div className="media-field-stack">
             <div className="media-control">
-              {type === 'image' ? (
-                resolvedUrl ? (
-                  <img className="media-thumb" src={resolvedUrl} alt="" />
-                ) : (
-                  <div className="media-thumb empty">🖼</div>
-                )
+              {type === 'image' && resolvedUrl ? (
+                <img className="media-thumb" src={resolvedUrl} alt="" />
               ) : (
-                <div className="media-thumb empty">{resolvedUrl ? '🎵' : '🔇'}</div>
+                <div className="media-thumb empty">{emptyIcon}</div>
               )}
 
-              <div className="media-info" title={currentAsset?.name || undefined}>
-                {currentAsset?.name || (resolvedUrl ? (type === 'image' ? t.imageLoaded : t.audioLoaded) : type === 'image' ? t.noImage : t.noAudio)}
+              <div className="media-info" title={assetSubInfo || undefined}>
+                {assetSubInfo || fallbackStatusText}
               </div>
 
               <div className="media-actions">
@@ -172,7 +223,7 @@ const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets }) => {
                   className="btn btn-sm"
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  {type === 'image' ? t.chooseImage : t.chooseAudio}
+                  {uploadLabel}
                 </button>
                 <button
                   type="button"
@@ -186,7 +237,7 @@ const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets }) => {
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept={type === 'image' ? 'image/*' : 'audio/*'}
+                  accept={acceptAttr}
                   style={{ display: 'none' }}
                   onChange={e => {
                     const file = e.target.files?.[0];
@@ -207,7 +258,12 @@ const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets }) => {
                   setParam(field.key, ref);
                   if (type === 'image') {
                     void studioEngine.media.ensureImage(ref).then(() => studioEngine.markDirty());
+                  } else if (type === 'video') {
+                    void studioEngine.video.ensureVideo(ref).then(() => studioEngine.markDirty());
+                  } else if (type === 'subtitle') {
+                    void studioEngine.subtitles.ensureSubtitles(ref).then(() => studioEngine.markDirty());
                   } else {
+                    void studioEngine.audioAnalysis.ensureAnalyzed(ref, field.key);
                     studioEngine.replay(true);
                   }
                 }}

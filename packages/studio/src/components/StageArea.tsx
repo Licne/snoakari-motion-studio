@@ -3,6 +3,7 @@ import type { BgMode, PreviewQuality } from '@snoakari/core';
 import { I18N, tLabel } from '../i18n/index.js';
 import { studioEngine } from '../engine/controller.js';
 import { useStudioStore } from '../store/useStudioStore.js';
+import { BackdropPopover } from './BackdropPopover.js';
 
 const BG_CHIPS: Array<{ id: BgMode; key: 'bgChecker' | 'bgDark' | 'bgLight' | 'bgGreen' | 'bgBlue' }> = [
   { id: 'checker', key: 'bgChecker' },
@@ -44,12 +45,14 @@ export const StageArea: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sliderRef = useRef<HTMLInputElement | null>(null);
   const timeReadoutRef = useRef<HTMLSpanElement | null>(null);
+  const shotReadoutRef = useRef<HTMLSpanElement | null>(null);
   const resumeAfterScrubRef = useRef(false);
   const isScrubbingRef = useRef(false);
 
   const t = I18N[lang];
   const activeSpec = scenes.find(s => s.spec.meta.id === activeId)?.spec ?? null;
   const activeTitle = activeSpec ? tLabel(activeSpec.meta.name, lang) || activeSpec.meta.id : '—';
+  const sequenceShots = activeSpec?.sequence?.shots ?? [];
 
   // Mount canvas to engine once
   useEffect(() => {
@@ -59,7 +62,7 @@ export const StageArea: React.FC = () => {
     };
   }, []);
 
-  // Transient timeline subscription: updates slider & time readout at 60fps with ZERO React re-renders
+  // Transient timeline subscription: updates slider, time & active shot readout at 60fps with ZERO React re-renders
   useEffect(() => {
     return studioEngine.subscribeTimeline(({ currentTime, duration: dur }) => {
       if (sliderRef.current) {
@@ -69,8 +72,22 @@ export const StageArea: React.FC = () => {
       if (timeReadoutRef.current) {
         timeReadoutRef.current.textContent = `${currentTime.toFixed(2)}s / ${dur.toFixed(2)}s`;
       }
+      if (shotReadoutRef.current) {
+        if (sequenceShots.length > 0) {
+          const hit =
+            sequenceShots.find((sh, idx) =>
+              idx === sequenceShots.length - 1
+                ? currentTime >= sh.start && currentTime <= sh.end + 0.01
+                : currentTime >= sh.start && currentTime < sh.end
+            ) ?? sequenceShots[0];
+          const label = tLabel(hit.name, lang) || hit.id;
+          shotReadoutRef.current.textContent = `[${hit.index + 1}/${sequenceShots.length}] ${label}`;
+        } else {
+          shotReadoutRef.current.textContent = '';
+        }
+      }
     });
-  }, []);
+  }, [sequenceShots, lang]);
 
   // Keep canvas wrapper aspect-fitted inside stage viewport
   useEffect(() => {
@@ -132,6 +149,7 @@ export const StageArea: React.FC = () => {
               {t[c.key]}
             </button>
           ))}
+          <BackdropPopover />
         </div>
 
         <div className="stage-toolbar-right">
@@ -200,8 +218,36 @@ export const StageArea: React.FC = () => {
         <div className="timeline-wrap">
           <div className="timeline-labels">
             <span ref={timeReadoutRef}>0.00s / {duration.toFixed(2)}s</span>
-            <span>{activeTitle}</span>
+            <span className="timeline-title-right">
+              {sequenceShots.length > 0 && <span ref={shotReadoutRef} className="timeline-shot-readout" />}
+              <span>{activeTitle}</span>
+            </span>
           </div>
+          {sequenceShots.length > 0 && duration > 0 && (
+            <div className="shot-timeline-track" role="group" aria-label="Sequence Shots">
+              {sequenceShots.map(sh => {
+                const leftPct = Math.min(100, Math.max(0, (sh.start / duration) * 100));
+                const widthPct = Math.min(100 - leftPct, Math.max(1.2, (sh.duration / duration) * 100));
+                const label = tLabel(sh.name, lang) || sh.id;
+                return (
+                  <button
+                    key={sh.id}
+                    type="button"
+                    disabled={isExporting}
+                    className={`shot-seg${sh.index % 2 === 1 ? ' alt' : ''}`}
+                    style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                    title={`#${sh.index + 1} ${label} (${sh.start.toFixed(2)}s – ${sh.end.toFixed(2)}s)`}
+                    onClick={() => {
+                      studioEngine.pause();
+                      studioEngine.seekTo(sh.start);
+                    }}
+                  >
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <input
             ref={sliderRef}
             type="range"

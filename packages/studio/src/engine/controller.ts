@@ -1,9 +1,12 @@
 import {
   AssetMediaManager,
+  AudioAnalysisManager,
   ExportAbortedError,
   LegacySceneLoader,
   LiveAudioPlayer,
   SceneHost,
+  SubtitleManager,
+  VideoMediaManager,
   clamp,
   exportMp4ToDisk,
   exportPngSequenceToDisk,
@@ -21,7 +24,9 @@ import {
   type SceneEntryInfo,
   type SceneParams,
   type SceneSpec,
+  type StageBackdropConfig,
   type StudioBridge,
+  type VideoAudioClip,
   type WebmCodec
 } from '@snoakari/core';
 import { BG_EXPORT_FILLS } from '../i18n/index.js';
@@ -58,6 +63,7 @@ export interface EngineStateAccessor {
   getLogicalSize: () => { width: number; height: number };
   getPreviewQuality: () => 'auto' | 'half' | 'full';
   getBgMode: () => 'checker' | 'dark' | 'light' | 'green' | 'blue';
+  getBackdrop: () => StageBackdropConfig | null;
   getObsMode: () => boolean;
   getAudioSettings: () => { enabled: boolean; volume: number };
   getExportSettings: () => ExportSettingsSnapshot;
@@ -67,11 +73,15 @@ export interface EngineStateAccessor {
  * Decoupled 60fps Canvas & WebAudio controller.
  * - Uses Dirty-Flag rendering: 0 canvas draws per second when paused.
  * - Notifies timeline UI via transient subscription (0 React component re-renders during playback).
- * - Handles seamless in-place Vite HMR reloads and direct-to-disk streaming exports.
+ * - Handles seamless in-place Vite HMR reloads, dual-mode video preview/offline decoding,
+ *   and direct-to-disk streaming exports.
  */
 export class StudioEngineController {
   readonly bridge: StudioBridge;
   readonly media: AssetMediaManager;
+  readonly video: VideoMediaManager;
+  readonly subtitles: SubtitleManager;
+  readonly audioAnalysis: AudioAnalysisManager;
   readonly legacyLoader: LegacySceneLoader;
   readonly host: SceneHost;
   readonly audio: LiveAudioPlayer;
@@ -97,15 +107,20 @@ export class StudioEngineController {
 
   constructor(bridge?: StudioBridge) {
     this.bridge = bridge ?? new HttpStudioBridge('/api');
-    this.media = new AssetMediaManager(ref => this.bridge.resolveAssetUrl(ref));
+    const resolver = (ref: string) => this.bridge.resolveAssetUrl(ref);
+    this.media = new AssetMediaManager(resolver);
+    this.video = new VideoMediaManager(resolver);
+    this.subtitles = new SubtitleManager(resolver);
+    this.audioAnalysis = new AudioAnalysisManager(this.media);
     this.legacyLoader = new LegacySceneLoader(this.media);
-    this.host = new SceneHost(this.media);
+    this.host = new SceneHost(this.media, this.video, this.subtitles, this.audioAnalysis);
     this.audio = new LiveAudioPlayer(this.media);
 
-    // Re-render 1 frame whenever an async image finishes loading
-    this.media.onImageLoaded(() => {
-      this.markDirty();
-    });
+    // Re-render 1 frame whenever an async image, video frame, subtitle, or audio analysis finishes
+    this.media.onImageLoaded(() => this.markDirty());
+    this.video.onFrameReady(() => this.markDirty());
+    this.subtitles.onSubtitleLoaded(() => this.markDirty());
+    this.audioAnalysis.onAnalysisReady(() => this.markDirty());
   }
 
   bindStateAccessor(accessor: EngineStateAccessor): void {
@@ -197,6 +212,7 @@ export class StudioEngineController {
 
       this.dirty = false;
       this.renderCurrentFrameSync();
+      this.video.syncPreviewPlayback(this.currentTime, this.playing, this.accessor.getBackdrop());
       this.emitTimeline();
     };
     this.rafId = requestAnimationFrame(tick);
@@ -247,24 +263,109 @@ export class StudioEngineController {
       t: this.currentTime,
       duration: this.accessor.getDuration(),
       params: this.accessor.getParams(),
-      exportBgFill: this.exportBgFill
+      exportBgFill: this.exportBgFill,
+      backdrop: this.accessor.getBackdrop(),
+      isExport: this.isExporting
     });
     this.renderCountForDiag++;
   }
 
   collectAudioDataSources(scene: SceneSpec | null, params: SceneParams): string[] {
-    const out: string[] = [];
-    if (!scene) return out;
+    const out = new Set<string>();
+    if (!scene) return [];
     for (const f of scene.schema || []) {
       if (f.type === 'audio') {
         const v = params[f.key];
-        if (typeof v === 'string' && v.trim()) out.push(v);
+        if (typeof v === 'string' && v.trim()) out.add(v);
       }
     }
     if (Array.isArray(scene.meta?.audioAssets)) {
-      for (const a of scene.meta.audioAssets) out.push(a);
+      for (const a of scene.meta.audioAssets) {
+        if (a) out.add(a);
+      }
     }
-    return out;
+    const dynamic = scene.collectMediaRefs?.(params);
+    if (dynamic?.audio) {
+      for (const a of dynamic.audio) {
+        if (a) out.add(a);
+      }
+    }
+    return Array.from(out);
+  }
+
+  collectVideoSources(
+    scene: SceneSpec | null,
+    params: SceneParams,
+    backdrop: StageBackdropConfig | null,
+    forExport: boolean
+  ): string[] {
+    const out = new Set<string>();
+    if (scene) {
+      for (const f of scene.schema || []) {
+        if (f.type === 'video') {
+          const v = params[f.key];
+          if (typeof v === 'string' && v.trim()) out.add(v);
+        }
+      }
+      for (const v of scene.meta?.videoAssets || []) {
+        if (v) out.add(v);
+      }
+      const dynamic = scene.collectMediaRefs?.(params);
+      for (const v of dynamic?.videos || []) {
+        if (v) out.add(v);
+      }
+    }
+    if (backdrop && backdrop.enabled && backdrop.kind === 'video' && backdrop.source && (!forExport || backdrop.includeInExport)) {
+      out.add(backdrop.source);
+    }
+    return Array.from(out);
+  }
+
+  collectVideoAudioClips(backdrop: StageBackdropConfig | null, forExport: boolean): VideoAudioClip[] {
+    const clips: VideoAudioClip[] = [];
+    if (
+      backdrop &&
+      backdrop.enabled &&
+      backdrop.kind === 'video' &&
+      backdrop.source &&
+      !backdrop.muted &&
+      (backdrop.volume ?? 1) > 0 &&
+      (!forExport || backdrop.includeInExport)
+    ) {
+      clips.push({
+        source: backdrop.source,
+        offsetSec: backdrop.offsetSec,
+        loop: backdrop.loop,
+        volume: backdrop.volume
+      });
+    }
+    return clips;
+  }
+
+  preloadPreviewMedia(scene: SceneSpec | null, params: SceneParams): void {
+    if (!scene) return;
+    for (const f of scene.schema || []) {
+      const val = params[f.key];
+      if (typeof val !== 'string' || !val.trim()) continue;
+      if (f.type === 'video') void this.video.ensureVideo(val);
+      else if (f.type === 'subtitle') void this.subtitles.ensureSubtitles(val);
+      else if (f.type === 'audio') void this.audioAnalysis.ensureAnalyzed(val, f.key);
+    }
+    for (const s of scene.meta.subtitleAssets || []) {
+      if (s) void this.subtitles.ensureSubtitles(s);
+    }
+    for (const a of scene.meta.audioAnalysisSources || []) {
+      if (a) void this.audioAnalysis.ensureAnalyzed(a);
+    }
+    const dynamic = scene.collectMediaRefs?.(params);
+    if (dynamic) {
+      for (const s of dynamic.subtitles || []) {
+        if (s) void this.subtitles.ensureSubtitles(s);
+      }
+      for (const a of dynamic.audio || []) {
+        if (a) void this.audioAnalysis.ensureAnalyzed(a);
+      }
+    }
   }
 
   async playAudioFrom(offsetSec: number): Promise<void> {
@@ -298,6 +399,7 @@ export class StudioEngineController {
   pause(): void {
     this.setPlayingInternal(false);
     this.audio.stop();
+    this.video.pauseAllPreview();
   }
 
   resume(): void {
@@ -335,9 +437,13 @@ export class StudioEngineController {
     const { width, height } = this.accessor?.getLogicalSize() ?? { width: 1920, height: 1080 };
     this.audio.stop();
     this.audio.invalidateCache();
+    this.video.pauseAllPreview();
     await this.host.mountScene(spec, width, height);
     if (!preserveTime) {
       this.currentTime = 0;
+    }
+    if (spec && this.accessor) {
+      this.preloadPreviewMedia(spec, this.accessor.getParams());
     }
     this.syncCanvasBackingSize();
     this.markDirty();
@@ -430,6 +536,7 @@ export class StudioEngineController {
     this.pause();
 
     const mode = this.accessor.getBgMode();
+    const backdrop = this.accessor.getBackdrop();
     const duration = this.accessor.getDuration();
     const params = { ...this.accessor.getParams() };
     const { width, height } = this.accessor.getLogicalSize();
@@ -438,6 +545,8 @@ export class StudioEngineController {
     const startTimeSec = exp.rangeEnabled ? exp.rangeStart : 0;
     const endTimeSec = exp.rangeEnabled ? exp.rangeEnd : duration;
     const audioDataSources = this.collectAudioDataSources(scene, params);
+    const videoSources = this.collectVideoSources(scene, params, backdrop, true);
+    const videoAudioClips = this.collectVideoAudioClips(backdrop, true);
 
     // MP4 has no alpha channel; use solid black when checker backdrop is selected
     const effectiveBgFill = format === 'mp4' ? BG_EXPORT_FILLS[mode] ?? '#000000' : BG_EXPORT_FILLS[mode] ?? null;
@@ -450,6 +559,8 @@ export class StudioEngineController {
     const ctx = this.ctx;
 
     const warmup = async (startSec: number) => {
+      scene.setExportMode?.(true);
+      await this.video.beginOfflineSession(videoSources);
       await this.host.warmupForExport({
         canvas,
         ctx,
@@ -458,7 +569,9 @@ export class StudioEngineController {
         t: startSec,
         duration,
         params,
-        exportBgFill: this.exportBgFill
+        exportBgFill: this.exportBgFill,
+        backdrop,
+        isExport: true
       });
     };
 
@@ -472,7 +585,9 @@ export class StudioEngineController {
         t,
         duration,
         params,
-        exportBgFill: this.exportBgFill
+        exportBgFill: this.exportBgFill,
+        backdrop,
+        isExport: true
       });
       this.emitTimeline();
     };
@@ -495,6 +610,8 @@ export class StudioEngineController {
           volume,
           audioDataSources,
           media: this.media,
+          video: this.video,
+          videoAudioClips,
           warmup,
           renderAtTime,
           onProgress,
@@ -520,6 +637,8 @@ export class StudioEngineController {
           volume,
           audioDataSources,
           media: this.media,
+          video: this.video,
+          videoAudioClips,
           warmup,
           renderAtTime,
           onProgress,
@@ -542,6 +661,8 @@ export class StudioEngineController {
           volume,
           audioDataSources,
           media: this.media,
+          video: this.video,
+          videoAudioClips,
           warmup,
           renderAtTime,
           onProgress,
@@ -566,6 +687,7 @@ export class StudioEngineController {
         });
       }
 
+      await this.video.beginOfflineSession(videoSources);
       return await exportWavToDisk({
         bridge: this.bridge,
         scene,
@@ -576,6 +698,8 @@ export class StudioEngineController {
         volume,
         audioDataSources,
         media: this.media,
+        video: this.video,
+        videoAudioClips,
         onProgress,
         signal: ac.signal
       });
@@ -583,6 +707,8 @@ export class StudioEngineController {
       if (err instanceof ExportAbortedError) return null;
       throw err;
     } finally {
+      scene.setExportMode?.(false);
+      await this.video.endOfflineSession();
       this.exportAbort = null;
       this.exportBgFill = null;
       this.isExporting = false;

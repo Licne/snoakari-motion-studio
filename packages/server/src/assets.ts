@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readJsonSafe, sanitizeFileName, writeJsonAtomic, type WorkspacePaths } from './paths.js';
 
-export type AssetKind = 'image' | 'audio' | 'font' | 'video';
+export type AssetKind = 'image' | 'audio' | 'font' | 'video' | 'subtitle';
 
 export interface AssetRecord {
   id: string;
@@ -17,11 +17,13 @@ export interface AssetRecord {
   width?: number;
   height?: number;
   duration?: number;
+  fps?: number;
+  hasAudio?: boolean;
   fontFamily?: string;
   createdAt: string;
 }
 
-const VALID_KINDS = new Set<AssetKind>(['image', 'audio', 'font', 'video']);
+const VALID_KINDS = new Set<AssetKind>(['image', 'audio', 'font', 'video', 'subtitle']);
 
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -44,7 +46,9 @@ const MIME_BY_EXT: Record<string, string> = {
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
   '.woff': 'font/woff',
-  '.woff2': 'font/woff2'
+  '.woff2': 'font/woff2',
+  '.srt': 'text/plain; charset=utf-8',
+  '.vtt': 'text/vtt; charset=utf-8'
 };
 
 export class AssetStore {
@@ -88,6 +92,8 @@ export class AssetStore {
     width?: number;
     height?: number;
     duration?: number;
+    fps?: number;
+    hasAudio?: boolean;
     fontFamily?: string;
   }): Promise<AssetRecord> {
     if (!VALID_KINDS.has(input.kind)) {
@@ -124,6 +130,8 @@ export class AssetStore {
       width: input.width,
       height: input.height,
       duration: input.duration,
+      fps: input.fps,
+      hasAudio: input.hasAudio,
       fontFamily: input.fontFamily,
       createdAt: new Date().toISOString()
     };

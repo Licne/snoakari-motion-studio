@@ -58,7 +58,7 @@ export class HttpStudioBridge implements StudioBridge {
   async uploadAsset(
     file: File,
     kind: AssetKind,
-    meta?: { width?: number; height?: number; duration?: number; fontFamily?: string }
+    meta?: { width?: number; height?: number; duration?: number; fps?: number; hasAudio?: boolean; fontFamily?: string }
   ): Promise<AssetRecord> {
     const form = new FormData();
     form.append('file', file);
@@ -66,6 +66,8 @@ export class HttpStudioBridge implements StudioBridge {
     if (meta?.width !== undefined) form.append('width', String(meta.width));
     if (meta?.height !== undefined) form.append('height', String(meta.height));
     if (meta?.duration !== undefined) form.append('duration', String(meta.duration));
+    if (meta?.fps !== undefined) form.append('fps', String(meta.fps));
+    if (meta?.hasAudio !== undefined) form.append('hasAudio', String(meta.hasAudio));
     if (meta?.fontFamily) form.append('fontFamily', meta.fontFamily);
 
     const data = await checkJson<{ asset: AssetRecord }>(

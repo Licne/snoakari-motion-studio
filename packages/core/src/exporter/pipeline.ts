@@ -25,12 +25,16 @@ import type {
   SceneParams,
   SceneSpec,
   StudioBridge,
+  VideoAudioClip,
   WebmCodec
 } from '../types.js';
 import type { AssetMediaManager } from '../lib/audio.js';
+import type { VideoMediaManager } from '../lib/video.js';
 import { clamp } from '../lib/math.js';
 import { GpuAlphaSplitter } from './alphaSplitter.js';
 import { UnthrottledYielder } from './yield.js';
+
+const AUDIO_CHUNK_SECONDS = 30;
 
 export class ExportAbortedError extends Error {
   constructor() {
@@ -48,7 +52,114 @@ export interface OfflineAudioRenderOptions {
   volume: number;
   audioDataSources: string[];
   media: AssetMediaManager;
+  video?: VideoMediaManager;
+  videoAudioClips?: VideoAudioClip[];
   sampleRate?: number;
+}
+
+function sceneHasExportAudio(
+  scene: SceneSpec,
+  includeAudio: boolean,
+  volume: number,
+  videoAudioClips?: VideoAudioClip[]
+): boolean {
+  const hasVideoAudio = Boolean(videoAudioClips && videoAudioClips.some(c => c.source && (c.volume ?? 1) > 0));
+  const hasSceneAudio =
+    includeAudio &&
+    volume > 0 &&
+    (typeof scene.scheduleAudio === 'function' || typeof scene.scheduleAudioWindow === 'function');
+  return hasSceneAudio || hasVideoAudio;
+}
+
+async function mixVideoAudioIntoContext(
+  offline: OfflineAudioContext,
+  dest: AudioNode,
+  windowStart: number,
+  windowEnd: number,
+  video: VideoMediaManager | undefined,
+  clips: VideoAudioClip[] | undefined
+): Promise<void> {
+  if (!video || !clips || clips.length === 0) return;
+  if (windowEnd - windowStart <= 0.001) return;
+
+  for (const clip of clips) {
+    const vol = clamp(clip.volume ?? 1, 0, 2);
+    if (!clip.source || vol <= 0) continue;
+
+    const clipTimelineStart = Math.max(0, clip.startSec ?? 0);
+    const clipTimelineEnd =
+      typeof clip.durationSec === 'number' && Number.isFinite(clip.durationSec) && clip.durationSec > 0
+        ? clipTimelineStart + clip.durationSec
+        : Infinity;
+
+    const segStart = Math.max(windowStart, clipTimelineStart);
+    const segEnd = Math.min(windowEnd, clipTimelineEnd);
+    if (segEnd - segStart <= 0.001) continue;
+
+    const meta = await video.ensureVideo(clip.source).catch(() => null);
+    if (!meta || !meta.hasAudio) continue;
+
+    const videoDur = meta.duration > 0 ? meta.duration : 0;
+    const baseOffset = clip.offsetSec ?? 0;
+
+    const subRanges: Array<{ ctxWhen: number; srcStart: number; srcEnd: number }> = [];
+    if (clip.loop && videoDur > 0.05) {
+      let curTimeline = segStart;
+      while (curTimeline < segEnd - 0.001) {
+        const rawSrc = curTimeline - clipTimelineStart + baseOffset;
+        const wrapped = ((rawSrc % videoDur) + videoDur) % videoDur;
+        const remain = videoDur - wrapped;
+        const step = Math.min(segEnd - curTimeline, remain);
+        if (step <= 0.001) break;
+        subRanges.push({
+          ctxWhen: curTimeline - windowStart,
+          srcStart: wrapped,
+          srcEnd: wrapped + step
+        });
+        curTimeline += step;
+      }
+    } else {
+      const srcStart = segStart - clipTimelineStart + baseOffset;
+      const srcEnd = segEnd - clipTimelineStart + baseOffset;
+      const clampedStart = Math.max(0, srcStart);
+      const clampedEnd = videoDur > 0 ? Math.min(videoDur, srcEnd) : srcEnd;
+      if (clampedEnd > clampedStart + 0.001) {
+        const shift = clampedStart - srcStart;
+        subRanges.push({
+          ctxWhen: segStart - windowStart + shift,
+          srcStart: clampedStart,
+          srcEnd: clampedEnd
+        });
+      }
+    }
+
+    const clipGain = offline.createGain();
+    clipGain.gain.setValueAtTime(vol, 0);
+    clipGain.connect(dest);
+
+    for (const r of subRanges) {
+      const buffers = await video.extractOfflineAudioBuffers(
+        clip.source,
+        Math.max(0, r.srcStart - 0.05),
+        r.srcEnd + 0.05
+      );
+      for (const wb of buffers) {
+        const bufStart = wb.timestamp;
+        const bufEnd = wb.timestamp + wb.buffer.duration;
+        const ovStart = Math.max(r.srcStart, bufStart);
+        const ovEnd = Math.min(r.srcEnd, bufEnd);
+        const ovDur = ovEnd - ovStart;
+        if (ovDur <= 0.0001) continue;
+
+        const srcNode = offline.createBufferSource();
+        srcNode.buffer = wb.buffer;
+        srcNode.connect(clipGain);
+        const when = Math.max(0, r.ctxWhen + (ovStart - r.srcStart));
+        const bufOffset = Math.max(0, ovStart - bufStart);
+        srcNode.start(when, bufOffset, ovDur);
+      }
+    }
+  }
 }
 
 /**
@@ -65,6 +176,8 @@ export async function renderAudioOffline(opts: OfflineAudioRenderOptions): Promi
     volume,
     audioDataSources,
     media,
+    video,
+    videoAudioClips,
     sampleRate = 48000
   } = opts;
 
@@ -72,8 +185,31 @@ export async function renderAudioOffline(opts: OfflineAudioRenderOptions): Promi
   const rangeEnd = clamp(endTimeSec, rangeStart, duration);
   const clipDuration = Math.max(0.05, rangeEnd - rangeStart);
 
-  // When rendering a sub-range starting after 0, render from 0..rangeEnd so envelopes/reverbs stay faithful,
-  // then slice out the exact [rangeStart, rangeEnd] sample window.
+  // Use windowed rendering directly if scene provides `scheduleAudioWindow`
+  if (typeof scene.scheduleAudioWindow === 'function') {
+    const totalSamples = Math.max(1, Math.round(sampleRate * clipDuration));
+    const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
+    await media.predecodeAudioForContext(offline, audioDataSources);
+
+    const master = offline.createGain();
+    master.gain.setValueAtTime(volume, 0);
+    if (clipDuration > 0.01) {
+      master.gain.setValueAtTime(0.0001, 0);
+      master.gain.linearRampToValueAtTime(Math.max(0.0001, volume), 0.002);
+      const fadeStart = Math.max(0.002, clipDuration - 0.002);
+      master.gain.setValueAtTime(Math.max(0.0001, volume), fadeStart);
+      master.gain.linearRampToValueAtTime(0, clipDuration);
+    }
+    master.connect(offline.destination);
+
+    if (volume > 0) {
+      scene.scheduleAudioWindow(offline, master, rangeStart, rangeEnd, duration, { ...params }, media.createSfxLib(), 0);
+    }
+    await mixVideoAudioIntoContext(offline, offline.destination, rangeStart, rangeEnd, video, videoAudioClips);
+    return await offline.startRendering();
+  }
+
+  // Standard scene: render from 0..rangeEnd so envelopes/reverbs stay faithful, then slice [rangeStart, rangeEnd].
   const renderDur = rangeStart > 0.0005 ? rangeEnd : clipDuration;
   const totalSamples = Math.max(1, Math.round(sampleRate * renderDur));
   const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
@@ -88,9 +224,10 @@ export async function renderAudioOffline(opts: OfflineAudioRenderOptions): Promi
   }
   master.connect(offline.destination);
 
-  if (typeof scene.scheduleAudio === 'function') {
+  if (volume > 0 && typeof scene.scheduleAudio === 'function') {
     scene.scheduleAudio(offline, master, 0, duration, { ...params }, media.createSfxLib());
   }
+  await mixVideoAudioIntoContext(offline, offline.destination, 0, renderDur, video, videoAudioClips);
 
   const fullBuffer = await offline.startRendering();
   if (rangeStart <= 0.0005) {
@@ -119,6 +256,106 @@ export async function renderAudioOffline(opts: OfflineAudioRenderOptions): Promi
   return sliced;
 }
 
+/**
+ * Streams rendered offline audio directly into an `AudioBufferSource` in 30-second chunks for
+ * long-form (10~60 min) sequences & videos so RAM stays flat (~11 MB peak), while falling back
+ * to single-pass rendering for short standard scenes (<=60s) to preserve long synth tails.
+ */
+async function streamRenderedAudioToSource(
+  source: AudioBufferSource,
+  opts: OfflineAudioRenderOptions & { includeSceneAudio: boolean; signal?: AbortSignal }
+): Promise<void> {
+  const {
+    scene,
+    duration,
+    startTimeSec = 0,
+    endTimeSec = duration,
+    params,
+    volume,
+    includeSceneAudio,
+    audioDataSources,
+    media,
+    video,
+    videoAudioClips,
+    sampleRate = 48000,
+    signal
+  } = opts;
+
+  const rangeStart = clamp(startTimeSec, 0, Math.max(0, duration));
+  const rangeEnd = clamp(endTimeSec, rangeStart, duration);
+  const clipDuration = Math.max(0.05, rangeEnd - rangeStart);
+  const effectiveSceneVol = includeSceneAudio ? volume : 0;
+
+  const canChunk = typeof scene.scheduleAudioWindow === 'function' || effectiveSceneVol <= 0;
+  if (!canChunk || clipDuration <= AUDIO_CHUNK_SECONDS * 2) {
+    const rendered = await renderAudioOffline({
+      scene,
+      duration,
+      startTimeSec: rangeStart,
+      endTimeSec: rangeEnd,
+      params,
+      volume: effectiveSceneVol,
+      audioDataSources,
+      media,
+      video,
+      videoAudioClips,
+      sampleRate
+    });
+    await feedAudioBufferChunked(source, rendered, signal);
+    return;
+  }
+
+  // Long-form chunked streaming offline audio rendering (30s windows -> ~11MB RAM)
+  const yielder = new UnthrottledYielder();
+  try {
+    for (let wStart = rangeStart; wStart < rangeEnd - 0.0005; wStart += AUDIO_CHUNK_SECONDS) {
+      throwIfAborted(signal);
+      const wEnd = Math.min(rangeEnd, wStart + AUDIO_CHUNK_SECONDS);
+      const chunkDur = Math.max(0.001, wEnd - wStart);
+      const chunkSamples = Math.max(1, Math.round(chunkDur * sampleRate));
+
+      const offline = new OfflineAudioContext(2, chunkSamples, sampleRate);
+      if (effectiveSceneVol > 0 && audioDataSources.length > 0) {
+        await media.predecodeAudioForContext(offline, audioDataSources);
+      }
+
+      const master = offline.createGain();
+      master.gain.setValueAtTime(effectiveSceneVol, 0);
+      // Apply tiny 2ms ramps ONLY at the outer clip boundaries (seamless across internal chunks)
+      if (wStart <= rangeStart + 0.0005 && chunkDur > 0.01 && effectiveSceneVol > 0) {
+        master.gain.setValueAtTime(0.0001, 0);
+        master.gain.linearRampToValueAtTime(effectiveSceneVol, 0.002);
+      }
+      if (wEnd >= rangeEnd - 0.0005 && chunkDur > 0.01 && effectiveSceneVol > 0) {
+        const fadeStart = Math.max(0.002, chunkDur - 0.002);
+        master.gain.setValueAtTime(effectiveSceneVol, fadeStart);
+        master.gain.linearRampToValueAtTime(0, chunkDur);
+      }
+      master.connect(offline.destination);
+
+      if (effectiveSceneVol > 0 && typeof scene.scheduleAudioWindow === 'function') {
+        scene.scheduleAudioWindow(
+          offline,
+          master,
+          wStart,
+          wEnd,
+          duration,
+          { ...params },
+          media.createSfxLib(),
+          0
+        );
+      }
+
+      await mixVideoAudioIntoContext(offline, offline.destination, wStart, wEnd, video, videoAudioClips);
+      const chunkBuffer = await offline.startRendering();
+      await source.add(chunkBuffer);
+      await yielder.yieldFrame();
+    }
+  } finally {
+    yielder.dispose();
+  }
+}
+
 async function feedAudioBufferChunked(
   source: AudioBufferSource,
   buffer: AudioBuffer,
@@ -143,7 +380,9 @@ async function feedAudioBufferChunked(
   }
 }
 
-async function encodeAudioBufferToWavBytes(buffer: AudioBuffer): Promise<Uint8Array> {
+async function encodeRenderedAudioToWavBytes(
+  opts: OfflineAudioRenderOptions & { includeSceneAudio: boolean; signal?: AbortSignal }
+): Promise<Uint8Array> {
   const target = new BufferTarget();
   const output = new Output({
     format: new WavOutputFormat(),
@@ -152,7 +391,7 @@ async function encodeAudioBufferToWavBytes(buffer: AudioBuffer): Promise<Uint8Ar
   const source = new AudioBufferSource({ codec: 'pcm-s16' });
   output.addAudioTrack(source);
   await output.start();
-  await feedAudioBufferChunked(source, buffer);
+  await streamRenderedAudioToSource(source, opts);
   source.close();
   await output.finalize();
   return new Uint8Array(target.buffer || new ArrayBuffer(0));
@@ -321,6 +560,8 @@ export interface ExportMp4Options {
   volume: number;
   audioDataSources: string[];
   media: AssetMediaManager;
+  video?: VideoMediaManager;
+  videoAudioClips?: VideoAudioClip[];
   warmup: (startSec: number) => Promise<void>;
   renderAtTime: (t: number) => Promise<void>;
   onProgress?: (progress: ExportProgress) => void;
@@ -347,6 +588,8 @@ export async function exportMp4ToDisk(opts: ExportMp4Options): Promise<ExportFin
     volume,
     audioDataSources,
     media,
+    video,
+    videoAudioClips,
     warmup,
     renderAtTime,
     onProgress,
@@ -387,10 +630,7 @@ export async function exportMp4ToDisk(opts: ExportMp4Options): Promise<ExportFin
 
   let audioSource: AudioBufferSource | null = null;
   const wantsAudio =
-    includeAudio &&
-    typeof scene.scheduleAudio === 'function' &&
-    volume > 0 &&
-    typeof AudioEncoder !== 'undefined';
+    sceneHasExportAudio(scene, includeAudio, volume, videoAudioClips) && typeof AudioEncoder !== 'undefined';
 
   if (wantsAudio) {
     const aacOk = await canEncodeAudio('aac').catch(() => false);
@@ -442,17 +682,20 @@ export async function exportMp4ToDisk(opts: ExportMp4Options): Promise<ExportFin
     if (audioSource) {
       throwIfAborted(signal);
       onProgress?.({ phase: 'audio', currentFrame: totalFrames, totalFrames, fps: 0, etaSec: 0 });
-      const renderedAudio = await renderAudioOffline({
+      await streamRenderedAudioToSource(audioSource, {
         scene,
         duration,
         startTimeSec: range.start,
         endTimeSec: range.end,
         params,
         volume,
+        includeSceneAudio: includeAudio,
         audioDataSources,
-        media
+        media,
+        video,
+        videoAudioClips,
+        signal
       });
-      await feedAudioBufferChunked(audioSource, renderedAudio, signal);
       audioSource.close();
     }
 
@@ -493,6 +736,8 @@ export interface ExportWebmOptions {
   volume: number;
   audioDataSources: string[];
   media: AssetMediaManager;
+  video?: VideoMediaManager;
+  videoAudioClips?: VideoAudioClip[];
   warmup: (startSec: number) => Promise<void>;
   renderAtTime: (t: number) => Promise<void>;
   onProgress?: (progress: ExportProgress) => void;
@@ -521,6 +766,8 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
     volume,
     audioDataSources,
     media,
+    video,
+    videoAudioClips,
     warmup,
     renderAtTime,
     onProgress,
@@ -560,10 +807,7 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
   });
 
   const hasAudio =
-    includeAudio &&
-    typeof scene.scheduleAudio === 'function' &&
-    volume > 0 &&
-    typeof AudioEncoder !== 'undefined';
+    sceneHasExportAudio(scene, includeAudio, volume, videoAudioClips) && typeof AudioEncoder !== 'undefined';
 
   let audioSource: AudioBufferSource | null = null;
   if (hasAudio) {
@@ -722,17 +966,20 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
     if (audioSource) {
       throwIfAborted(signal);
       onProgress?.({ phase: 'audio', currentFrame: totalFrames, totalFrames, fps: 0, etaSec: 0 });
-      const renderedAudio = await renderAudioOffline({
+      await streamRenderedAudioToSource(audioSource, {
         scene,
         duration,
         startTimeSec: range.start,
         endTimeSec: range.end,
         params,
         volume,
+        includeSceneAudio: includeAudio,
         audioDataSources,
-        media
+        media,
+        video,
+        videoAudioClips,
+        signal
       });
-      await feedAudioBufferChunked(audioSource, renderedAudio, signal);
       audioSource.close();
     }
 
@@ -781,6 +1028,8 @@ export interface ExportProResMovOptions {
   volume: number;
   audioDataSources: string[];
   media: AssetMediaManager;
+  video?: VideoMediaManager;
+  videoAudioClips?: VideoAudioClip[];
   warmup: (startSec: number) => Promise<void>;
   renderAtTime: (t: number) => Promise<void>;
   onProgress?: (progress: ExportProgress) => void;
@@ -806,6 +1055,8 @@ export async function exportProResMovToDisk(opts: ExportProResMovOptions): Promi
     volume,
     audioDataSources,
     media,
+    video,
+    videoAudioClips,
     warmup,
     renderAtTime,
     onProgress,
@@ -814,7 +1065,7 @@ export async function exportProResMovToDisk(opts: ExportProResMovOptions): Promi
 
   const range = resolveClipRange(duration, startTimeSec, endTimeSec);
   const totalFrames = Math.max(1, Math.round(range.clipDuration * fps));
-  const hasAudio = includeAudio && typeof scene.scheduleAudio === 'function' && volume > 0;
+  const hasAudio = sceneHasExportAudio(scene, includeAudio, volume, videoAudioClips);
 
   onProgress?.({ phase: 'warmup', currentFrame: 0, totalFrames, fps: 0, etaSec: 0 });
   await warmup(range.start);
@@ -837,17 +1088,20 @@ export async function exportProResMovToDisk(opts: ExportProResMovOptions): Promi
     if (hasAudio) {
       throwIfAborted(signal);
       onProgress?.({ phase: 'audio', currentFrame: 0, totalFrames, fps: 0, etaSec: 0 });
-      const rendered = await renderAudioOffline({
+      const wavBytes = await encodeRenderedAudioToWavBytes({
         scene,
         duration,
         startTimeSec: range.start,
         endTimeSec: range.end,
         params,
         volume,
+        includeSceneAudio: includeAudio,
         audioDataSources,
-        media
+        media,
+        video,
+        videoAudioClips,
+        signal
       });
-      const wavBytes = await encodeAudioBufferToWavBytes(rendered);
       await bridge.uploadExportAudioWav(job.jobId, wavBytes);
     }
 
@@ -980,6 +1234,8 @@ export interface ExportWavOptions {
   volume: number;
   audioDataSources: string[];
   media: AssetMediaManager;
+  video?: VideoMediaManager;
+  videoAudioClips?: VideoAudioClip[];
   onProgress?: (progress: ExportProgress) => void;
   signal?: AbortSignal;
 }
@@ -998,11 +1254,13 @@ export async function exportWavToDisk(opts: ExportWavOptions): Promise<ExportFin
     volume,
     audioDataSources,
     media,
+    video,
+    videoAudioClips,
     onProgress,
     signal
   } = opts;
-  if (typeof scene.scheduleAudio !== 'function') {
-    throw new Error('This scene has no scheduleAudio implementation.');
+  if (!sceneHasExportAudio(scene, true, volume, videoAudioClips)) {
+    throw new Error('This scene has no audio implementation or active video audio track.');
   }
 
   const range = resolveClipRange(duration, startTimeSec, endTimeSec);
@@ -1025,18 +1283,20 @@ export async function exportWavToDisk(opts: ExportWavOptions): Promise<ExportFin
     output.addAudioTrack(source);
     await output.start();
 
-    const rendered = await renderAudioOffline({
+    await streamRenderedAudioToSource(source, {
       scene,
       duration,
       startTimeSec: range.start,
       endTimeSec: range.end,
       params,
       volume,
+      includeSceneAudio: true,
       audioDataSources,
-      media
+      media,
+      video,
+      videoAudioClips,
+      signal
     });
-
-    await feedAudioBufferChunked(source, rendered, signal);
     source.close();
 
     onProgress?.({ phase: 'finalizing', currentFrame: 1, totalFrames: 1, fps: 0, etaSec: 0 });

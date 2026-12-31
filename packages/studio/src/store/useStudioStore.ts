@@ -21,6 +21,7 @@ import {
   type SceneParams,
   type SceneSpec,
   type ServerCapabilities,
+  type StageBackdropConfig,
   type WebmCodec
 } from '@snoakari/core';
 import { I18N, RES_PRESETS, detectInitialLang, tLabel } from '../i18n/index.js';
@@ -43,6 +44,7 @@ interface StudioStore {
 
   params: SceneParams;
   bgMode: BgMode;
+  backdrop: StageBackdropConfig;
   resPresetId: string;
   customW: number;
   customH: number;
@@ -97,6 +99,9 @@ interface StudioStore {
   setParam: (key: string, value: unknown) => void;
   resetActiveParams: () => Promise<void>;
   setBgMode: (mode: BgMode) => void;
+  updateBackdrop: (patch: Partial<StageBackdropConfig>) => void;
+  uploadBackdropAsset: (file: File) => Promise<void>;
+  clearBackdrop: () => void;
   setResPresetId: (id: string) => void;
   setCustomResolution: (w: number, h: number) => void;
   setPreviewQuality: (q: PreviewQuality) => void;
@@ -135,6 +140,38 @@ interface StudioStore {
 
 let memorySaveTimer: ReturnType<typeof setTimeout> | null = null;
 let toastCounter = 0;
+
+export function createDefaultBackdrop(): StageBackdropConfig {
+  return {
+    enabled: false,
+    source: '',
+    kind: 'video',
+    opacity: 0.85,
+    fit: 'contain',
+    offsetSec: 0,
+    loop: true,
+    muted: true,
+    volume: 0.8,
+    includeInExport: false
+  };
+}
+
+function normalizeBackdrop(raw?: Partial<StageBackdropConfig> | null): StageBackdropConfig {
+  const base = createDefaultBackdrop();
+  if (!raw || typeof raw !== 'object') return base;
+  return {
+    enabled: Boolean(raw.enabled),
+    source: typeof raw.source === 'string' ? raw.source : '',
+    kind: raw.kind === 'image' ? 'image' : 'video',
+    opacity: typeof raw.opacity === 'number' && Number.isFinite(raw.opacity) ? clamp(raw.opacity, 0, 1) : base.opacity,
+    fit: raw.fit === 'cover' || raw.fit === 'fill' ? raw.fit : 'contain',
+    offsetSec: typeof raw.offsetSec === 'number' && Number.isFinite(raw.offsetSec) ? raw.offsetSec : 0,
+    loop: typeof raw.loop === 'boolean' ? raw.loop : true,
+    muted: typeof raw.muted === 'boolean' ? raw.muted : true,
+    volume: typeof raw.volume === 'number' && Number.isFinite(raw.volume) ? clamp(raw.volume, 0, 1) : base.volume,
+    includeInExport: Boolean(raw.includeInExport)
+  };
+}
 
 function getDefaultsForScene(spec: SceneSpec): SceneParams {
   const defaults: SceneParams = {};
@@ -204,6 +241,33 @@ function readAudioDuration(file: File): Promise<{ duration?: number }> {
   });
 }
 
+function readVideoMetadata(file: File): Promise<{ width?: number; height?: number; duration?: number }> {
+  return new Promise(resolve => {
+    const url = URL.createObjectURL(file);
+    const el = document.createElement('video');
+    el.preload = 'metadata';
+    el.muted = true;
+    let settled = false;
+    const finish = (res: { width?: number; height?: number; duration?: number }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      URL.revokeObjectURL(url);
+      resolve(res);
+    };
+    const timer = setTimeout(() => finish({}), 4000);
+    el.onloadedmetadata = () => {
+      finish({
+        width: el.videoWidth || undefined,
+        height: el.videoHeight || undefined,
+        duration: Number.isFinite(el.duration) ? el.duration : undefined
+      });
+    };
+    el.onerror = () => finish({});
+    el.src = url;
+  });
+}
+
 export const useStudioStore = create<StudioStore>((set, get) => {
   const persistPrefs = () => {
     const s = get();
@@ -237,7 +301,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const mem: SceneMemory = {
         params: { ...s.params },
         duration: s.duration,
-        loop: s.loop
+        loop: s.loop,
+        backdrop: s.backdrop.source ? { ...s.backdrop } : undefined
       };
       set(st => ({ memoryByScene: { ...st.memoryByScene, [sceneId]: mem } }));
       void studioEngine.bridge.saveSceneMemory(sceneId, mem).catch(() => {});
@@ -251,6 +316,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     getLogicalSize: () => ({ width: get().logicalW, height: get().logicalH }),
     getPreviewQuality: () => get().previewQuality,
     getBgMode: () => get().bgMode,
+    getBackdrop: () => get().backdrop,
     getObsMode: () => get().obsMode,
     getAudioSettings: () => ({ enabled: get().sfxEnabled, volume: get().sfxVolume }),
     getExportSettings: () => {
@@ -283,6 +349,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
     params: {},
     bgMode: 'checker',
+    backdrop: createDefaultBackdrop(),
     resPresetId: 'default',
     customW: 1920,
     customH: 1080,
@@ -525,12 +592,14 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const loop = typeof savedMem?.loop === 'boolean' ? savedMem.loop : Boolean(spec.meta.defaultLoop);
 
       const res = computeResolution(spec, get().resPresetId, get().customW, get().customH);
+      const backdrop = normalizeBackdrop(savedMem?.backdrop);
 
       set({
         activeId: spec.meta.id,
         params,
         duration,
         loop,
+        backdrop,
         exportRangeEnabled: false,
         exportRangeStart: 0,
         exportRangeEnd: duration,
@@ -539,6 +608,11 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         resPresetId: res.effectivePresetId,
         selectedPresetName: ''
       });
+
+      if (backdrop.enabled && backdrop.source) {
+        if (backdrop.kind === 'image') void studioEngine.media.ensureImage(backdrop.source);
+        else void studioEngine.video.ensureVideo(backdrop.source);
+      }
 
       persistPrefs();
       await studioEngine.mountScene(spec, false);
@@ -549,6 +623,10 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const activeId = get().activeId;
       if (!activeId) return;
       set(st => ({ params: { ...st.params, [key]: value } }));
+      const activeSpec = get().scenes.find(s => s.spec.meta.id === activeId)?.spec;
+      if (activeSpec) {
+        studioEngine.preloadPreviewMedia(activeSpec, get().params);
+      }
       studioEngine.audio.invalidateCache();
       studioEngine.markDirty();
       scheduleMemorySave(activeId);
@@ -571,6 +649,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
           params: defaults,
           duration,
           loop,
+          backdrop: createDefaultBackdrop(),
           selectedPresetName: '',
           memoryByScene: nextMem
         };
@@ -578,12 +657,64 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
       void studioEngine.bridge.deleteSceneMemory(activeId).catch(() => {});
       studioEngine.audio.invalidateCache();
+      studioEngine.video.pauseAllPreview();
       studioEngine.replay(false);
     },
 
     setBgMode(bgMode) {
       set({ bgMode });
       persistPrefs();
+    },
+
+    updateBackdrop(patch) {
+      const next = normalizeBackdrop({ ...get().backdrop, ...patch });
+      set({ backdrop: next });
+      if (next.enabled && next.source) {
+        if (next.kind === 'image') {
+          void studioEngine.media.ensureImage(next.source).then(() => studioEngine.markDirty());
+        } else {
+          void studioEngine.video.ensureVideo(next.source).then(() => studioEngine.markDirty());
+        }
+      } else {
+        studioEngine.video.pauseAllPreview();
+      }
+      studioEngine.markDirty();
+      studioEngine.video.syncPreviewPlayback(studioEngine.getCurrentTime(), studioEngine.isPlaying(), next);
+      if (get().activeId) scheduleMemorySave(get().activeId!);
+    },
+
+    async uploadBackdropAsset(file) {
+      const t = I18N[get().lang];
+      try {
+        const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(file.name);
+        const kind: AssetKind = isImage ? 'image' : 'video';
+        const meta = isImage ? await readImageDimensions(file) : await readVideoMetadata(file);
+        const record = await studioEngine.bridge.uploadAsset(file, kind, meta);
+        const existingIdx = get().assets.findIndex(a => a.id === record.id);
+        const nextAssets =
+          existingIdx >= 0
+            ? get().assets.map((a, i) => (i === existingIdx ? record : a))
+            : [record, ...get().assets];
+        set({ assets: nextAssets });
+
+        const ref = `asset://${record.id}`;
+        get().updateBackdrop({
+          enabled: true,
+          source: ref,
+          kind: isImage ? 'image' : 'video'
+        });
+        get().showToast(t.backdropLoaded(record.name));
+      } catch (err) {
+        get().showToast(`${t.uploadErr}${err instanceof Error ? err.message : String(err)}`, true);
+      }
+    },
+
+    clearBackdrop() {
+      const next = createDefaultBackdrop();
+      set({ backdrop: next });
+      studioEngine.video.pauseAllPreview();
+      studioEngine.markDirty();
+      if (get().activeId) scheduleMemorySave(get().activeId!);
     },
 
     setResPresetId(resPresetId) {
@@ -722,13 +853,15 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     async uploadAssetAndBind(fieldKey, file, kind) {
       const t = I18N[get().lang];
       try {
-        let meta: { width?: number; height?: number; duration?: number; fontFamily?: string } = {};
+        let meta: { width?: number; height?: number; duration?: number; fps?: number; hasAudio?: boolean; fontFamily?: string } = {};
         let fontBuf: ArrayBuffer | null = null;
 
         if (kind === 'image') {
           meta = await readImageDimensions(file);
         } else if (kind === 'audio') {
           meta = await readAudioDuration(file);
+        } else if (kind === 'video') {
+          meta = await readVideoMetadata(file);
         } else if (kind === 'font') {
           const family = `Custom_${file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
           fontBuf = await file.arrayBuffer();
@@ -752,7 +885,12 @@ export const useStudioStore = create<StudioStore>((set, get) => {
           get().setParam(fieldKey, ref);
           if (kind === 'image') {
             void studioEngine.media.ensureImage(ref).then(() => studioEngine.markDirty());
+          } else if (kind === 'video') {
+            void studioEngine.video.ensureVideo(ref).then(() => studioEngine.markDirty());
+          } else if (kind === 'subtitle') {
+            void studioEngine.subtitles.ensureSubtitles(ref).then(() => studioEngine.markDirty());
           } else if (kind === 'audio') {
+            void studioEngine.audioAnalysis.ensureAnalyzed(ref, fieldKey);
             studioEngine.replay(true);
           }
         }
@@ -782,7 +920,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         bgMode: s.bgMode,
         resPresetId: s.resPresetId,
         customW: s.customW,
-        customH: s.customH
+        customH: s.customH,
+        backdrop: s.backdrop.source ? { ...s.backdrop } : undefined
       };
       const thumb = studioEngine.captureThumbnailDataUrl(320);
       const saved = await studioEngine.bridge.savePreset(s.activeId, entry, thumb);
@@ -826,6 +965,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         duration,
         loop,
         bgMode,
+        backdrop: preset.backdrop ? normalizeBackdrop(preset.backdrop) : s.backdrop,
         customW,
         customH,
         resPresetId: res.effectivePresetId,

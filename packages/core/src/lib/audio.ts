@@ -108,7 +108,9 @@ export class AssetMediaManager {
     return loaded;
   }
 
-  private async loadAudioBytes(src: string): Promise<ArrayBuffer | null> {
+  async loadAudioBytes(srcOrKey: string): Promise<ArrayBuffer | null> {
+    const src = this.resolveSrc(srcOrKey);
+    if (!src) return null;
     if (this.audioBytesCache.has(src)) {
       return this.audioBytesCache.get(src)!.slice(0);
     }
@@ -161,7 +163,11 @@ export class AssetMediaManager {
     return ctxMap?.get(src) ?? null;
   }
 
-  createSfxLib(): SfxLib {
+  createSfxLib(onSourceCreated?: (node: AudioScheduledSourceNode) => void): SfxLib {
+    const track = <T extends AudioScheduledSourceNode>(node: T): T => {
+      onSourceCreated?.(node);
+      return node;
+    };
     const createNoise = (ctx: BaseAudioContext, dur = 1.0, color: 'white' | 'pink' = 'pink'): AudioBuffer => {
       const sr = ctx.sampleRate;
       const len = Math.max(1, Math.floor(sr * dur));
@@ -220,7 +226,7 @@ export class AssetMediaManager {
 
       osc.start(start);
       osc.stop(start + dur + 0.03);
-      return osc;
+      return track(osc);
     };
 
     const whoosh = (ctx: BaseAudioContext, dest: AudioNode, opts?: WhooshOptions): AudioBufferSourceNode => {
@@ -250,7 +256,7 @@ export class AssetMediaManager {
       src.connect(filt).connect(g).connect(dest);
       src.start(start);
       src.stop(start + dur + 0.04);
-      return src;
+      return track(src);
     };
 
     const tick = (ctx: BaseAudioContext, dest: AudioNode, opts?: TickOptions): OscillatorNode => {
@@ -292,7 +298,7 @@ export class AssetMediaManager {
       } else {
         node.start(start, offset);
       }
-      return node;
+      return track(node);
     };
 
     return { createNoise, tone, whoosh, tick, chord, playAudioData };

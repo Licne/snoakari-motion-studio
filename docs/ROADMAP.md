@@ -26,19 +26,19 @@
 
 ## V2 规划与锁定技术方向（按优先级推进）
 
-### V2.1 · 视频组件与舞台底片（Video Input & Reference Backdrop）
-- **双使用场景**：
-  1. 舞台参考底片（预览对位用，默认不导出，支持勾选合并导出）；
-  2. `schema` 新增 `type: 'video'` 字段 + `lib.getVideoFrame(ref, t)`（可画进 Canvas 2D 或上传为 WebGL `sampler2D` 纹理）。
-- **锁定技术选型**：
-  - 实时预览走同源 `<video>`（配合 `requestVideoFrameCallback`）；
-  - 离线导出**严禁**依赖 `<video>.currentTime` seek，必须使用 **`mediabunny` + WebCodecs `VideoDecoder`** 帧精确抽帧并提取音轨混音。
+### V2.1 · 视频组件与舞台底片（Video Input & Reference Backdrop）（已于 `v1.2.0` 完成）
+- [x] **双使用场景**：
+  1. 舞台参考底片（支持视频/图片、不透明度/适配/偏移/循环/静音，默认仅预览对位不导出，支持勾选「合并导出」并混入底片原声）；
+  2. `schema` 新增 `type: 'video'` 字段 + `lib.getVideoFrame(ref, t)` / `lib.prepareVideoFrame(...)`（原生支持 Canvas 2D 绘制与 WebGL2 `sampler2D` 纹理上传）。
+- [x] **锁定技术选型落地**：
+  - 实时预览走同源 `<video>`（配合服务端流式 HTTP `Range 206` 与 `requestVideoFrameCallback`）；
+  - 离线导出严格不依赖 `<video>.currentTime` seek，采用 **`mediabunny` (`CanvasSink` + `AudioBufferSink`) + WebCodecs `VideoDecoder`** 帧精确抽帧并提取视频音轨混音。
 
-### V2.2 · 超长视频直出（Shot + 轻量 Sequence 编排）
-- 顶层引入轻量 `Sequence` 清单，将 10~60 分钟长片拆分为独立 `Shot` 模块（每个 5~30s）：
-  - 实时预览**懒激活**当前时间 `t` 命中的 1~2 个 Shot，确保长片预览零卡顿；
-  - 音频支持分块离线渲染与全局配音/BGM/SRT 时间锚点对齐；
-  - 支持离线确定性音频包络/FFT 频谱数据注入 `lib.audio`。
+### V2.2 · 超长视频直出（Shot + 轻量 Sequence 编排）（已于 `v1.2.0` 完成）
+- [x] 顶层引入轻量 `defineSequence(...)` 清单，将 10~60 分钟长片拆分为独立 `ShotModule`（内置 `cut` / `crossfade` / `fade-black` 转场与工作台分镜时间轴条）：
+  - 实时预览与导出**懒激活 / 自动回收**当前时间 `t` 命中的 1~2 个 Shot 及其独立 `WebGLResourceScope`；
+  - 音频支持 **30s 分块流式离线渲染**、超长片任意时间点实时 seek 播放（`scheduleAudioWindow`），以及全局配音/BGM/SRT（`type: 'subtitle'` + `lib.subtitles`）时间锚点对齐；
+  - 支持离线确定性 60Hz 音频包络与 32 段对数 FFT 频谱分析注入 `lib.audio`。
 
 ### V2.3 · 可选本机 FFmpeg 后端与分段缓存拼接
 - 探测本机（或后续桌面 Sidecar）FFmpeg：

@@ -11,6 +11,7 @@ export class LiveAudioPlayer {
   private liveCtx: AudioContext | null = null;
   private activeMasterGain: GainNode | null = null;
   private activeSource: AudioBufferSourceNode | null = null;
+  private activeLiveNodes: AudioScheduledSourceNode[] = [];
   private playToken = 0;
   private bufferCache: {
     key: string;
@@ -40,14 +41,29 @@ export class LiveAudioPlayer {
       }
     }
     const oldSrc = this.activeSource;
+    const oldNodes = this.activeLiveNodes;
     const oldGain = this.activeMasterGain;
     this.activeSource = null;
+    this.activeLiveNodes = [];
     this.activeMasterGain = null;
+
+    const stopAt = this.liveCtx ? this.liveCtx.currentTime + 0.015 : 0;
+    for (const node of oldNodes) {
+      try {
+        node.stop(stopAt);
+      } catch {
+        try {
+          node.stop();
+        } catch {
+          // ignore
+        }
+      }
+    }
 
     if (oldSrc) {
       try {
         oldSrc.onended = null;
-        oldSrc.stop(this.liveCtx ? this.liveCtx.currentTime + 0.015 : 0);
+        oldSrc.stop(stopAt);
       } catch {
         try {
           oldSrc.stop();
@@ -58,17 +74,21 @@ export class LiveAudioPlayer {
       setTimeout(() => {
         try {
           oldSrc.disconnect();
+          for (const n of oldNodes) n.disconnect();
           oldGain?.disconnect();
         } catch {
           // ignore
         }
       }, 30);
     } else if (oldGain) {
-      try {
-        oldGain.disconnect();
-      } catch {
-        // ignore
-      }
+      setTimeout(() => {
+        try {
+          for (const n of oldNodes) n.disconnect();
+          oldGain.disconnect();
+        } catch {
+          // ignore
+        }
+      }, 30);
     }
   }
 
@@ -147,7 +167,9 @@ export class LiveAudioPlayer {
   }): Promise<void> {
     this.stop();
     const { scene, duration, params, offsetSec, volume, enabled, audioDataSources, getLiveTime, isStillPlaying } = opts;
-    if (!enabled || volume <= 0 || typeof scene.scheduleAudio !== 'function') return;
+    if (!enabled || volume <= 0 || (typeof scene.scheduleAudio !== 'function' && typeof scene.scheduleAudioWindow !== 'function')) {
+      return;
+    }
 
     const clampedOffset = clamp(Number.isFinite(offsetSec) ? offsetSec : 0, 0, Math.max(0, duration));
     if (clampedOffset >= duration - 0.02) return;
@@ -188,14 +210,40 @@ export class LiveAudioPlayer {
       return;
     }
 
-    // Fallback live schedule (e.g. ultra-long >120s scenes)
-    if (clampedOffset > 0.05) return;
+    // Fallback live schedule (e.g. ultra-long >120s scenes & sequences)
     if (audioDataSources.length) {
       await this.media.predecodeAudioForContext(this.liveCtx, audioDataSources);
     }
     if (token !== this.playToken || !isStillPlaying()) return;
+
+    const liveSfx = this.media.createSfxLib(node => {
+      if (token === this.playToken) {
+        this.activeLiveNodes.push(node);
+      }
+    });
+
+    if (typeof scene.scheduleAudioWindow === 'function') {
+      const liveOffset = clamp(getLiveTime(), 0, Math.max(0, duration - 0.01));
+      try {
+        scene.scheduleAudioWindow(
+          this.liveCtx,
+          master,
+          liveOffset,
+          duration,
+          duration,
+          { ...params },
+          liveSfx,
+          this.liveCtx.currentTime
+        );
+      } catch (err) {
+        console.error('[SnoAkari] scheduleAudioWindow error:', err);
+      }
+      return;
+    }
+
+    if (clampedOffset > 0.05) return;
     try {
-      scene.scheduleAudio(this.liveCtx, master, this.liveCtx.currentTime, duration, { ...params }, this.media.createSfxLib());
+      scene.scheduleAudio?.(this.liveCtx, master, this.liveCtx.currentTime, duration, { ...params }, liveSfx);
     } catch (err) {
       console.error('[SnoAkari] scheduleAudio error:', err);
     }

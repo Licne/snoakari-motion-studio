@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
@@ -146,6 +147,12 @@ app.post('/api/assets', async c => {
       return Number.isFinite(n) ? n : undefined;
     };
 
+    const boolOrUndef = (v: unknown) => {
+      if (v === 'true' || v === '1') return true;
+      if (v === 'false' || v === '0') return false;
+      return undefined;
+    };
+
     const record = await assetStore.addFile({
       buffer: buf,
       originalName: file.name,
@@ -154,12 +161,31 @@ app.post('/api/assets', async c => {
       width: numOrUndef(form.get('width')),
       height: numOrUndef(form.get('height')),
       duration: numOrUndef(form.get('duration')),
+      fps: numOrUndef(form.get('fps')),
+      hasAudio: boolOrUndef(form.get('hasAudio')),
       fontFamily: form.get('fontFamily') ? String(form.get('fontFamily')) : undefined
     });
     return c.json({ asset: record }, 201);
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
   }
+});
+
+app.on('HEAD', '/api/assets/:id/raw', c => {
+  const rec = assetStore.getById(c.req.param('id'));
+  if (!rec) return c.body(null, 404);
+  const filePath = assetStore.getFilePath(rec);
+  if (!fs.existsSync(filePath)) return c.body(null, 404);
+  const stat = fs.statSync(filePath);
+  return new Response(null, {
+    status: 200,
+    headers: {
+      'Content-Type': rec.mime,
+      'Content-Length': String(stat.size),
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'public, max-age=31536000, immutable'
+    }
+  });
 });
 
 app.get('/api/assets/:id/raw', c => {
@@ -173,35 +199,42 @@ app.get('/api/assets/:id/raw', c => {
   if (range) {
     const match = /^bytes=(\d*)-(\d*)$/.exec(range);
     if (match) {
-      const start = match[1] ? Number(match[1]) : 0;
-      const end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
-      if (start <= end && start < stat.size) {
-        const chunk = Buffer.alloc(end - start + 1);
-        const fd = fs.openSync(filePath, 'r');
-        try {
-          fs.readSync(fd, chunk, 0, chunk.length, start);
-        } finally {
-          fs.closeSync(fd);
-        }
-        return new Response(chunk, {
+      let start = match[1] ? Number(match[1]) : 0;
+      let end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
+      if (!match[1] && match[2]) {
+        // Suffix byte range: bytes=-N
+        const suffixLen = Number(match[2]);
+        start = Math.max(0, stat.size - suffixLen);
+        end = stat.size - 1;
+      }
+      if (start <= end && start >= 0 && start < stat.size) {
+        const chunkLen = end - start + 1;
+        const stream = Readable.toWeb(fs.createReadStream(filePath, { start, end })) as ReadableStream;
+        return new Response(stream, {
           status: 206,
           headers: {
             'Content-Type': rec.mime,
             'Content-Range': `bytes ${start}-${end}/${stat.size}`,
             'Accept-Ranges': 'bytes',
-            'Content-Length': String(chunk.length),
+            'Content-Length': String(chunkLen),
             'Cache-Control': 'public, max-age=31536000, immutable'
           }
         });
       }
+      return new Response(null, {
+        status: 416,
+        headers: {
+          'Content-Range': `bytes */${stat.size}`
+        }
+      });
     }
   }
 
-  const data = fs.readFileSync(filePath);
-  return new Response(data, {
+  const stream = Readable.toWeb(fs.createReadStream(filePath)) as ReadableStream;
+  return new Response(stream, {
     headers: {
       'Content-Type': rec.mime,
-      'Content-Length': String(data.byteLength),
+      'Content-Length': String(stat.size),
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'public, max-age=31536000, immutable'
     }

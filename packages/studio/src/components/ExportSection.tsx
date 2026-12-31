@@ -17,6 +17,7 @@ export const ExportSection: React.FC = () => {
   const scenes = useStudioStore(s => s.scenes);
   const activeId = useStudioStore(s => s.activeId);
   const bgMode = useStudioStore(s => s.bgMode);
+  const backdrop = useStudioStore(s => s.backdrop);
   const logicalW = useStudioStore(s => s.logicalW);
   const logicalH = useStudioStore(s => s.logicalH);
   const duration = useStudioStore(s => s.duration);
@@ -58,7 +59,13 @@ export const ExportSection: React.FC = () => {
 
   const t = I18N[lang];
   const activeSpec = scenes.find(s => s.spec.meta.id === activeId)?.spec ?? null;
-  const hasAudio = typeof activeSpec?.scheduleAudio === 'function';
+  const hasSceneAudio =
+    typeof activeSpec?.scheduleAudio === 'function' || typeof activeSpec?.scheduleAudioWindow === 'function';
+  const hasBackdropBaked = Boolean(backdrop.enabled && backdrop.source && backdrop.includeInExport);
+  const hasBackdropAudio = Boolean(
+    hasBackdropBaked && backdrop.kind === 'video' && !backdrop.muted && backdrop.volume > 0
+  );
+  const hasAudio = hasSceneAudio || hasBackdropAudio;
 
   const outW = Math.max(2, Math.round((logicalW * exportScale) / 2) * 2);
   const outH = Math.max(2, Math.round((logicalH * exportScale) / 2) * 2);
@@ -161,6 +168,10 @@ export const ExportSection: React.FC = () => {
 
       {exportContainer === 'mp4' && bgMode === 'checker' && (
         <div className="export-hint">{t.mp4AlphaHint}</div>
+      )}
+
+      {hasBackdropBaked && (
+        <div className="export-hint-info">{t.exportBackdropBakedHint}</div>
       )}
 
       {!isExporting ? (

@@ -7,6 +7,7 @@ export interface SceneMemory {
   params: Record<string, unknown>;
   duration: number;
   loop: boolean;
+  backdrop?: Record<string, unknown>;
 }
 
 export interface PresetEntry {
@@ -18,6 +19,7 @@ export interface PresetEntry {
   resPresetId?: string;
   customW?: number;
   customH?: number;
+  backdrop?: Record<string, unknown>;
   thumbUrl?: string;
   updatedAt?: string;
 }

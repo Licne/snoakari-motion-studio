@@ -18,7 +18,130 @@ export type ExportQualityPreset = 'medium' | 'high' | 'very-high';
 
 export type ExportScale = 0.5 | 1 | 2;
 
-export type AssetKind = 'image' | 'audio' | 'font' | 'video';
+export type AssetKind = 'image' | 'audio' | 'font' | 'video' | 'subtitle';
+
+export type StageBackdropFit = 'contain' | 'cover' | 'fill';
+
+export interface StageBackdropConfig {
+  enabled: boolean;
+  source: string;
+  kind: 'video' | 'image';
+  opacity: number;
+  fit: StageBackdropFit;
+  offsetSec: number;
+  loop: boolean;
+  muted: boolean;
+  volume: number;
+  includeInExport: boolean;
+}
+
+export interface VideoFrameOptions {
+  loop?: boolean;
+  playbackRate?: number;
+  offsetSec?: number;
+  clampToEnd?: boolean;
+}
+
+export interface VideoAssetMeta {
+  width: number;
+  height: number;
+  duration: number;
+  hasAudio: boolean;
+  ready: boolean;
+}
+
+export interface VideoAudioClip {
+  source: string;
+  startSec?: number;
+  offsetSec?: number;
+  durationSec?: number;
+  loop?: boolean;
+  volume?: number;
+}
+
+export interface SubtitleCue {
+  index: number;
+  start: number;
+  end: number;
+  duration: number;
+  text: string;
+  lines: string[];
+}
+
+export interface ActiveSubtitleCue {
+  cue: SubtitleCue;
+  localTime: number;
+  progress: number;
+}
+
+export interface SubtitleLib {
+  parseSrt(raw: string): SubtitleCue[];
+  getCues(srcOrRaw: string): SubtitleCue[];
+  ensureSubtitles(srcOrRaw: string): Promise<SubtitleCue[]>;
+  getActiveCue(srcOrRaw: string | SubtitleCue[], t: number): ActiveSubtitleCue | null;
+}
+
+export interface AudioFrameSample {
+  rms: number;
+  peak: number;
+  bass: number;
+  mid: number;
+  treble: number;
+  flux: number;
+  bands: number[];
+}
+
+export interface AudioAnalysisLib {
+  sample(t: number, sourceKey?: string): AudioFrameSample;
+  getEnvelope(t: number, sourceKey?: string): number;
+  getBand(t: number, bandIndex: number, sourceKey?: string): number;
+  ensureAnalyzed(srcOrKey: string, aliasKey?: string): Promise<boolean>;
+  hasData(sourceKey?: string): boolean;
+}
+
+export type ShotTransitionType = 'cut' | 'crossfade' | 'fade-black';
+
+export interface ShotTransition {
+  type: ShotTransitionType;
+  duration: number;
+}
+
+export interface ShotRenderContext {
+  id: string;
+  name?: LocalizedText;
+  index: number;
+  start: number;
+  end: number;
+  duration: number;
+  localTime: number;
+  progress: number;
+  globalTime: number;
+  totalDuration: number;
+}
+
+export interface ShotAssetManifest {
+  images?: string[];
+  videos?: string[];
+  audio?: string[];
+  subtitles?: string[];
+}
+
+export interface ResolvedShotInfo {
+  id: string;
+  name?: LocalizedText;
+  index: number;
+  start: number;
+  end: number;
+  duration: number;
+  transitionIn?: ShotTransition;
+}
+
+export interface SequenceMetadata {
+  shots: ResolvedShotInfo[];
+  totalDuration: number;
+  audioTrackCount: number;
+  hasSubtitles: boolean;
+}
 
 export type SchemaFieldType =
   | 'text'
@@ -30,7 +153,9 @@ export type SchemaFieldType =
   | 'checkbox'
   | 'image'
   | 'audio'
-  | 'font';
+  | 'font'
+  | 'video'
+  | 'subtitle';
 
 export interface SelectOption {
   value: string;
@@ -66,6 +191,9 @@ export interface SceneMeta {
   maxDuration?: number;
   defaultLoop?: boolean;
   audioAssets?: string[];
+  videoAssets?: string[];
+  subtitleAssets?: string[];
+  audioAnalysisSources?: string[];
 }
 
 export type SceneParams = Record<string, unknown>;
@@ -157,6 +285,13 @@ export interface StudioLib {
   wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[];
   getImage(srcOrKey: string): HTMLImageElement | null;
   ensureImage(srcOrKey: string): Promise<HTMLImageElement | null>;
+  getVideoFrame(srcOrKey: string, t?: number, opts?: VideoFrameOptions): CanvasImageSource | null;
+  prepareVideoFrame(srcOrKey: string, t: number, opts?: VideoFrameOptions): Promise<CanvasImageSource | null>;
+  ensureVideo(srcOrKey: string): Promise<VideoAssetMeta | null>;
+  getVideoMeta(srcOrKey: string): VideoAssetMeta | null;
+  audio: AudioAnalysisLib;
+  subtitles: SubtitleLib;
+  shot?: ShotRenderContext;
   hexToRgb01(hex: string): [number, number, number];
   createWebGLLayer(opts?: WebGLLayerOptions): WebGLLayer;
   createShaderLayer(fragmentSrc: string, opts?: ShaderLayerOptions): ShaderLayer;
@@ -216,6 +351,7 @@ export interface SfxLib {
 export interface SceneSpec<TParams extends SceneParams = SceneParams> {
   meta: SceneMeta;
   schema?: SchemaField[];
+  sequence?: SequenceMetadata;
   init?(env: SceneInitContext): void | Promise<void>;
   prepareFrame?(t: number, duration: number, params: TParams, lib: StudioLib): void | Promise<void>;
   render(ctx: CanvasRenderingContext2D, t: number, duration: number, params: TParams, lib: StudioLib): void;
@@ -227,7 +363,97 @@ export interface SceneSpec<TParams extends SceneParams = SceneParams> {
     params: TParams,
     sfx: SfxLib
   ): void;
+  /**
+   * Optional windowed audio scheduler for long-form sequences (10~60 min).
+   * Schedules only audio intersecting `[windowStart, windowEnd]`, placing `windowStart` at `audioCtxTimeOffset`.
+   */
+  scheduleAudioWindow?(
+    audioCtx: BaseAudioContext,
+    dest: AudioNode,
+    windowStart: number,
+    windowEnd: number,
+    totalDuration: number,
+    params: TParams,
+    sfx: SfxLib,
+    audioCtxTimeOffset?: number
+  ): void;
+  /** Optional dynamic media reference collector for export warmup & offline decoders. */
+  collectMediaRefs?(params: TParams): {
+    audio?: string[];
+    videos?: string[];
+    subtitles?: string[];
+  };
+  /** Optional mode hint letting Sequence tighten shot eviction during sequential offline exports. */
+  setExportMode?(isExporting: boolean): void;
   dispose?(): void;
+}
+
+export interface ShotModule<TParams extends SceneParams = SceneParams> {
+  id: string;
+  name?: LocalizedText;
+  start?: number;
+  end?: number;
+  duration?: number;
+  transitionIn?: ShotTransition;
+  assets?: ShotAssetManifest;
+  init?(env: SceneInitContext, lib: StudioLib): void | Promise<void>;
+  prepareFrame?(
+    localTime: number,
+    shotDuration: number,
+    params: TParams,
+    lib: StudioLib,
+    shot: ShotRenderContext
+  ): void | Promise<void>;
+  render(
+    ctx: CanvasRenderingContext2D,
+    localTime: number,
+    shotDuration: number,
+    params: TParams,
+    lib: StudioLib,
+    shot: ShotRenderContext
+  ): void;
+  scheduleAudio?(
+    audioCtx: BaseAudioContext,
+    dest: AudioNode,
+    shotStartTime: number,
+    shotDuration: number,
+    params: TParams,
+    sfx: SfxLib,
+    windowStart?: number,
+    windowEnd?: number
+  ): void;
+  dispose?(): void;
+}
+
+export interface SequenceAudioTrack {
+  id: string;
+  /** Asset ref (`asset://...`), URL, or `param:<schemaKey>` */
+  source: string;
+  start?: number;
+  offset?: number;
+  duration?: number;
+  gain?: number;
+  loop?: boolean;
+  fadeIn?: number;
+  fadeOut?: number;
+  analyze?: boolean;
+  analysisKey?: string;
+}
+
+export interface SequenceSpec<TParams extends SceneParams = SceneParams> {
+  meta: SceneMeta;
+  schema?: SchemaField[];
+  audioTracks?: SequenceAudioTrack[];
+  subtitles?: string;
+  shots: Array<ShotModule<TParams>>;
+  renderOverlay?(
+    ctx: CanvasRenderingContext2D,
+    t: number,
+    duration: number,
+    params: TParams,
+    lib: StudioLib
+  ): void;
+  scheduleAudio?: SceneSpec<TParams>['scheduleAudio'];
 }
 
 export function defineScene<TParams extends SceneParams = SceneParams>(spec: SceneSpec<TParams>): SceneSpec<TParams> {
@@ -253,6 +479,8 @@ export interface AssetRecord {
   width?: number;
   height?: number;
   duration?: number;
+  fps?: number;
+  hasAudio?: boolean;
   fontFamily?: string;
   createdAt: string;
 }
@@ -261,6 +489,7 @@ export interface SceneMemory {
   params: SceneParams;
   duration: number;
   loop: boolean;
+  backdrop?: StageBackdropConfig;
 }
 
 export interface GlobalPrefs {
@@ -291,6 +520,7 @@ export interface PresetEntry {
   resPresetId?: string;
   customW?: number;
   customH?: number;
+  backdrop?: StageBackdropConfig;
   thumbUrl?: string;
   updatedAt?: string;
 }
@@ -360,7 +590,7 @@ export interface StudioBridge {
   uploadAsset(
     file: File,
     kind: AssetKind,
-    meta?: { width?: number; height?: number; duration?: number; fontFamily?: string }
+    meta?: { width?: number; height?: number; duration?: number; fps?: number; hasAudio?: boolean; fontFamily?: string }
   ): Promise<AssetRecord>;
   deleteAsset(id: string): Promise<void>;
   resolveAssetUrl(refOrSrc: string): string;
