@@ -421,6 +421,76 @@ export function moveClip(
   return { entry, migratedResources };
 }
 
+export function duplicateClip(
+  paths: WorkspacePaths,
+  presetStore: PresetAndStateStore,
+  scopeKey: string,
+  opts?: { newId?: string; newName?: string; includePresets?: boolean }
+): SceneEntryInfo {
+  const parsed = parseScopeKey(scopeKey);
+  if (!parsed) throw new Error(`Invalid clip scopeKey: ${scopeKey}`);
+
+  const srcProject = parsed.projectId;
+  const srcDir = getClipDir(paths, srcProject, parsed.clipId);
+  if (!fs.existsSync(srcDir)) {
+    throw new Error(`Clip not found: ${scopeKey}`);
+  }
+
+  const baseDir = srcProject ? getProjectClipsDir(paths, srcProject) : paths.commonClips;
+  fs.mkdirSync(baseDir, { recursive: true });
+
+  const requestedSlug = opts?.newId
+    ? sanitizeSlug(opts.newId, `${parsed.clipId}-copy`)
+    : sanitizeSlug(`${parsed.clipId}-copy`, `${parsed.clipId}-copy`);
+  let destId = requestedSlug;
+  let suffix = 2;
+  while (fs.existsSync(path.join(baseDir, destId))) {
+    destId = `${requestedSlug}-${suffix++}`;
+  }
+
+  const destDir = getClipDir(paths, srcProject, destId);
+  fs.cpSync(srcDir, destDir, { recursive: true });
+
+  if (opts?.includePresets === false) {
+    const studioDir = path.join(destDir, '.studio');
+    if (fs.existsSync(studioDir)) {
+      fs.rmSync(studioDir, { recursive: true, force: true });
+    }
+  } else {
+    presetStore.rewriteThumbUrlsAfterMove(destDir, srcProject, destId);
+  }
+
+  // Update meta.id (and display name) cleanly in the entry file so the clone stands apart immediately
+  const entryName = [...MODULE_ENTRIES, 'scene.js'].find(f => fs.existsSync(path.join(destDir, f)));
+  if (entryName) {
+    const entryFile = path.join(destDir, entryName);
+    let srcText = fs.readFileSync(entryFile, 'utf8');
+    const escapedOldId = parsed.clipId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    srcText = srcText.replace(
+      new RegExp(`(\\bid\\s*:\\s*)(['"])${escapedOldId}\\2`),
+      `$1${JSON.stringify(destId)}`
+    );
+    if (opts?.newName && opts.newName.trim()) {
+      const displayName = opts.newName.trim();
+      srcText = srcText.replace(
+        /(\bname\s*:\s*)(\{[^}\n]*\}|['"][^'"\n]*['"])/,
+        `$1{ en: ${JSON.stringify(displayName)}, zh: ${JSON.stringify(displayName)} }`
+      );
+    } else {
+      srcText = srcText.replace(
+        /(\bname\s*:\s*\{\s*en\s*:\s*)(['"])([^'"\n]+)\2(\s*,\s*zh\s*:\s*)(['"])([^'"\n]+)\5(\s*\})/,
+        `$1$2$3 (Copy)$2$4$5$6 副本$5$7`
+      );
+    }
+    fs.writeFileSync(entryFile, srcText, 'utf8');
+  }
+
+  const newScopeKey = buildScopeKey(srcProject, destId);
+  const entry = scanScenes(paths).find(s => s.scopeKey === newScopeKey);
+  if (!entry) throw new Error(`Duplicated clip could not be scanned at ${newScopeKey}`);
+  return entry;
+}
+
 export function deleteClip(paths: WorkspacePaths, scopeKey: string): void {
   const parsed = parseScopeKey(scopeKey);
   if (!parsed) throw new Error(`Invalid clip scopeKey: ${scopeKey}`);

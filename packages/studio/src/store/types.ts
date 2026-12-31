@@ -1,6 +1,8 @@
 import type {
+  AgentCommandEvent,
   AssetKind,
   AssetRecord,
+  BatchExportItem,
   BgMode,
   ExportFileItem,
   ExportFinalizeResult,
@@ -15,6 +17,7 @@ import type {
   LangCode,
   Mp4Codec,
   PackExportOptions,
+  PlaybackRate,
   PresetEntry,
   PreviewQuality,
   ProjectRecord,
@@ -57,6 +60,14 @@ export interface PackModalState {
   title: string;
 }
 
+export interface BatchExportProgressState {
+  currentIndex: number;
+  totalJobs: number;
+  currentLabel: string;
+  completed: ExportFinalizeResult[];
+  failed: Array<{ label: string; error: string }>;
+}
+
 export interface StudioStore {
   booted: boolean;
   lang: LangCode;
@@ -91,6 +102,7 @@ export interface StudioStore {
   stageGuides: StageGuideMode;
   duration: number;
   loop: boolean;
+  playbackRate: PlaybackRate;
   playing: boolean;
   obsMode: boolean;
 
@@ -112,6 +124,7 @@ export interface StudioStore {
   isExporting: boolean;
   exportFormat: ExportFormat | null;
   exportProgress: ExportProgress | null;
+  batchExportProgress: BatchExportProgressState | null;
   lastExport: ExportFinalizeResult | null;
 
   // Dual-Layer Resources, Memory & Presets
@@ -176,6 +189,7 @@ export interface StudioStore {
     template?: 'basic' | 'shader' | 'sequence';
   }) => Promise<void>;
   moveClip: (scopeKey: string, targetProjectId: string | null) => Promise<void>;
+  duplicateClip: (scopeKey: string) => Promise<void>;
   deleteClip: (scopeKey: string) => Promise<void>;
   revealClipFolder: (scopeKey: string) => Promise<void>;
 
@@ -202,6 +216,7 @@ export interface StudioStore {
   setStageGuides: (guides: StageGuideMode) => void;
   setDuration: (dur: number) => void;
   toggleLoop: () => void;
+  setPlaybackRate: (rate: PlaybackRate) => void;
   setObsMode: (on: boolean) => void;
   setSfxEnabled: (on: boolean) => void;
   setSfxVolume: (vol: number) => void;
@@ -217,6 +232,8 @@ export interface StudioStore {
   setExportRange: (start: number, end: number) => void;
   setExportModalOpen: (open: boolean) => void;
   startExport: (format: ExportFormat) => Promise<void>;
+  exportStillPng: () => Promise<void>;
+  startBatchExport: (items: BatchExportItem[], format: ExportFormat) => Promise<void>;
   cancelExport: () => void;
   revealLastExport: () => Promise<void>;
   revealExportPath: (outputPath: string) => Promise<void>;
@@ -263,5 +280,7 @@ export interface StudioStore {
   clearDiagnostics: () => void;
   setDiagnosticsOpen: (open: boolean) => void;
   buildAiDiagnosticContext: () => string;
+  reportTelemetryNow: () => void;
+  handleAgentCommand: (cmd: AgentCommandEvent) => Promise<void>;
   showToast: (message: string, isError?: boolean) => void;
 }

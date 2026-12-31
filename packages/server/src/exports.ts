@@ -5,7 +5,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { assertInsideDir, sanitizeFileName, type WorkspacePaths } from './paths.js';
 import type { FfmpegManager, ServerCapabilities } from './ffmpeg.js';
 
-export type ExportFormat = 'mp4' | 'webm' | 'prores-mov' | 'png-sequence' | 'wav';
+export type ExportFormat = 'mp4' | 'webm' | 'prores-mov' | 'gif' | 'png-still' | 'png-sequence' | 'wav';
 export type { ServerCapabilities };
 
 export interface ExportFileItem {
@@ -28,9 +28,10 @@ interface ActiveExportJob {
   bytes: number;
   frameCount: number;
   writeChain: Promise<void>;
-  // FFmpeg ProRes 4444 streaming fields
+  // FFmpeg streaming fields (ProRes 4444 & GIF)
   fps?: number;
   hasAudio?: boolean;
+  transparent?: boolean;
   tempAudioPath?: string;
   ffmpegProc?: ChildProcess | null;
   ffmpegDone?: Promise<void> | null;
@@ -59,12 +60,16 @@ export class ExportJobManager {
     height?: number;
     fps?: number;
     hasAudio?: boolean;
+    transparent?: boolean;
   }): Promise<{
     jobId: string;
     outputPath: string;
     relativePath: string;
   }> {
-    if (req.format === 'prores-mov' && !this.ffmpegManager.getCapabilities().ffmpegAvailable) {
+    if (
+      (req.format === 'prores-mov' || req.format === 'gif') &&
+      !this.ffmpegManager.getCapabilities().ffmpegAvailable
+    ) {
       throw new Error('FFmpeg is not installed or configured. Open Preferences to install or configure FFmpeg.');
     }
 
@@ -77,7 +82,7 @@ export class ExportJobManager {
     let fileHandle: fs.promises.FileHandle | null = null;
     if (req.format === 'png-sequence') {
       await fs.promises.mkdir(outputPath, { recursive: true });
-    } else if (req.format !== 'prores-mov') {
+    } else if (req.format !== 'prores-mov' && req.format !== 'gif') {
       fileHandle = await fs.promises.open(outputPath, 'w+');
     }
 
@@ -91,8 +96,9 @@ export class ExportJobManager {
       bytes: 0,
       frameCount: 0,
       writeChain: Promise.resolve(),
-      fps: req.fps || 60,
+      fps: req.fps || (req.format === 'gif' ? 24 : 60),
       hasAudio: Boolean(req.hasAudio),
+      transparent: Boolean(req.transparent),
       ffmpegProc: null,
       ffmpegDone: null,
       ffmpegStderr: ''
@@ -170,6 +176,48 @@ export class ExportJobManager {
     return proc;
   }
 
+  private ensureGifFfmpegSpawned(job: ActiveExportJob): ChildProcess {
+    if (job.ffmpegProc) return job.ffmpegProc;
+    const bin = this.ffmpegManager.getResolvedBin();
+    const fps = Math.min(30, Math.max(10, job.fps || 24));
+    const filter = job.transparent
+      ? `fps=${fps},split[s0][s1];[s0]palettegen=stats_mode=diff:reserve_transparent=1:transparency_color=ffffff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle:alpha_threshold=128`
+      : `fps=${fps},split[s0][s1];[s0]palettegen=stats_mode=diff:reserve_transparent=0[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle`;
+
+    const args: string[] = [
+      '-y',
+      '-f',
+      'image2pipe',
+      '-vcodec',
+      'png',
+      '-framerate',
+      String(fps),
+      '-i',
+      'pipe:0',
+      '-lavfi',
+      filter,
+      '-loop',
+      '0',
+      job.outputPath
+    ];
+
+    const proc = spawn(bin, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    job.ffmpegProc = proc;
+    job.ffmpegStderr = '';
+    proc.stderr?.on('data', chunk => {
+      job.ffmpegStderr = ((job.ffmpegStderr || '') + chunk.toString('utf8')).slice(-4000);
+    });
+
+    job.ffmpegDone = new Promise<void>((resolve, reject) => {
+      proc.on('error', err => reject(err));
+      proc.on('close', code => {
+        if (code === 0) resolve();
+        else reject(new Error(`FFmpeg GIF exited with code ${code}: ${(job.ffmpegStderr || '').slice(-400)}`));
+      });
+    });
+    return proc;
+  }
+
   async writeChunk(jobId: string, data: Buffer, offset?: number): Promise<void> {
     const job = this.jobs.get(jobId);
     if (!job || !job.fileHandle) {
@@ -193,9 +241,10 @@ export class ExportJobManager {
       throw new Error(`Export job not found: ${jobId}`);
     }
 
-    if (job.format === 'prores-mov') {
+    if (job.format === 'prores-mov' || job.format === 'gif') {
       job.writeChain = job.writeChain.then(async () => {
-        const proc = this.ensureProResFfmpegSpawned(job);
+        const proc =
+          job.format === 'gif' ? this.ensureGifFfmpegSpawned(job) : this.ensureProResFfmpegSpawned(job);
         if (!proc.stdin || proc.stdin.destroyed) {
           throw new Error('FFmpeg stdin pipe closed unexpectedly');
         }
@@ -247,7 +296,7 @@ export class ExportJobManager {
 
     await job.writeChain;
 
-    if (job.format === 'prores-mov') {
+    if (job.format === 'prores-mov' || job.format === 'gif') {
       try {
         if (job.ffmpegProc?.stdin && !job.ffmpegProc.stdin.destroyed) {
           job.ffmpegProc.stdin.end();

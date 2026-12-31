@@ -116,6 +116,8 @@ export const SettingsModal: React.FC = () => {
     { keys: 'Shift + Space', desc: t.shortcutReplay },
     { keys: '← / →', desc: t.shortcutStepFrame },
     { keys: '0', desc: t.shortcutJumpZero },
+    { keys: 'I / O', desc: t.shortcutRangeInOut },
+    { keys: '[ / ]', desc: t.shortcutSpeed },
     { keys: 'Ctrl + K', desc: t.shortcutPalette },
     { keys: 'Ctrl + ,', desc: t.shortcutSettings },
     { keys: 'Ctrl + Z / Shift+Z', desc: t.shortcutUndoRedo },

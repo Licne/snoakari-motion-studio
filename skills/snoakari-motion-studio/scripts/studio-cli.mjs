@@ -5,6 +5,9 @@
  * Creative Essentials:
  *   node studio-cli.mjs health
  *   node studio-cli.mjs clip create <id> [--name "Title"] [--project <projId>] [--template basic|shader|sequence]
+ *   node studio-cli.mjs snapshot [scopeKey] [--frames 6] [--times 0.5,2,4] [--single <t|playhead>] [--bg checker|dark]
+ *   node studio-cli.mjs live                                (current playhead, active clip, params & runtime errors)
+ *   node studio-cli.mjs render [scopeKey] [--format mp4|webm|prores-mov|gif|png-still|png-sequence|wav] [--preset "..."]
  *   node studio-cli.mjs resources [--project <projId>] [--scope all|project|common] [--kind image|audio|video|font|subtitle]
  *   node studio-cli.mjs upload <file-path> [--project <projId>|common] [--kind auto|image|audio|video|font|subtitle]
  *
@@ -15,6 +18,7 @@
  *   node studio-cli.mjs project delete <projectId> [--mode move-to-common|delete-all]
  *   node studio-cli.mjs clip list [--project <projId>|common]
  *   node studio-cli.mjs clip move <scopeKey> --to <projectId|common>
+ *   node studio-cli.mjs clip duplicate <scopeKey> [--id <slug>] [--name "..."] [--no-presets]
  *   node studio-cli.mjs clip delete <scopeKey>
  *   node studio-cli.mjs resource promote <projectId> <assetId>
  *   node studio-cli.mjs pack export --type clip|project [--project <projId>] [--clip <id>] [--no-presets] [--no-resources]
@@ -239,6 +243,29 @@ async function cmdClips(positional, flags) {
     });
     outJson({ ok: true, ...data });
   }
+  if (sub === 'duplicate' || sub === 'clone') {
+    const scopeKey = positional[2];
+    if (!scopeKey) {
+      outJson({ ok: false, error: 'Usage: clip duplicate <scopeKey> [--id <slug>] [--name "..."] [--no-presets]' }, 2);
+    }
+    const data = await apiJson('/api/clips/duplicate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scopeKey,
+        newId: flags.id,
+        newName: flags.name,
+        includePresets: flags['no-presets'] !== 'true'
+      })
+    });
+    const clip = data.clip;
+    outJson({
+      ok: true,
+      clip,
+      entryFile: clip?.dirPath ? path.join(clip.dirPath, 'index.ts') : undefined,
+      studioUrl: clip ? `${STUDIO_URL}/?scene=${encodeURIComponent(clip.scopeKey)}` : undefined
+    });
+  }
   if (sub === 'delete') {
     const scopeKey = positional[2];
     if (!scopeKey) outJson({ ok: false, error: 'Usage: clip delete <scopeKey>' }, 2);
@@ -384,20 +411,91 @@ async function cmdExports() {
   outJson({ ok: true, count: (data.exports || []).length, exports: data.exports || [] });
 }
 
+async function cmdLive() {
+  const [telData, stateData] = await Promise.all([apiJson('/api/telemetry'), apiJson('/api/state')]);
+  const telemetry = telData.telemetry || {};
+  const activeKey = telemetry.activeKey || stateData.prefs?.lastSceneId || null;
+  const activeMemory =
+    activeKey && stateData.memory
+      ? stateData.memory[activeKey] || stateData.memory[`common/${activeKey}`] || null
+      : null;
+  outJson({
+    ok: true,
+    telemetry,
+    activeKey,
+    activeMemory,
+    studioUrl: activeKey ? `${STUDIO_URL}/?scene=${encodeURIComponent(activeKey)}` : STUDIO_URL
+  });
+}
+
+async function cmdSnapshot(positional, flags) {
+  const scopeKey = positional[1] || flags.clip || flags.scene || undefined;
+  const payload = {
+    scopeKey,
+    mode: flags.single !== undefined ? 'single' : 'contact-sheet',
+    frames: flags.frames ? Number(flags.frames) : undefined,
+    cols: flags.cols ? Number(flags.cols) : undefined,
+    tileWidth: flags.width ? Number(flags.width) : undefined,
+    bgMode: flags.bg || flags.bgMode || undefined,
+    preset: flags.preset || undefined
+  };
+
+  if (flags.times) {
+    payload.times = String(flags.times)
+      .split(',')
+      .map(s => Number(s.trim()))
+      .filter(n => Number.isFinite(n));
+  }
+  if (flags.single !== undefined) {
+    payload.singleTime =
+      flags.single === 'true' || flags.single === 'playhead' ? 'playhead' : Number(flags.single);
+  }
+
+  const data = await apiJson('/api/agent/snapshot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  outJson(data);
+}
+
+async function cmdRender(positional, flags) {
+  const scopeKey = positional[1] || flags.clip || flags.scene || undefined;
+  const payload = {
+    scopeKey,
+    format: flags.format || undefined,
+    preset: flags.preset || undefined,
+    fps: flags.fps ? Number(flags.fps) : undefined,
+    quality: flags.quality || undefined,
+    scale: flags.scale ? Number(flags.scale) : undefined,
+    bgMode: flags.bg || flags.bgMode || undefined,
+    atTime: flags.at !== undefined ? Number(flags.at) : undefined
+  };
+  const data = await apiJson('/api/agent/export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  outJson(data);
+}
+
 const { positional, flags } = parseArgs(process.argv.slice(2));
 const cmd = positional[0];
 
 if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
-  console.log(`SnoAkari Motion Studio CLI (v1.3)
-Creative Essentials:
-  health                                        Check API status, workspace path & FFmpeg support
+  console.log(`SnoAkari Motion Studio CLI (v1.4)
+Creative Essentials & Visual Self-Check:
+  health                                        Check API status, connected Studio tabs & FFmpeg support
   clip create <id> [--project <p>] [--template] Create a clip scaffold and return its index.ts path
+  snapshot [scopeKey] [--frames 6] [--times ..] Render a visual contact-sheet (or --single <t|playhead>) PNG
+  live | diagnostics                            Read live Studio playhead, active params & runtime/WebGL errors
+  render [scopeKey] [--format mp4|gif|...]      Trigger GPU render export from CLI into workspace/exports/
   resources [--project <p>] [--kind <k>]        List project & common resources with asset:// refs
   upload <file> [--project <p>|common]          Upload local image/video/audio/font/subtitle resource
 
 Workspace Organization:
   project list|create|update|delete             Manage Projects (workspace/projects/)
-  clip list|create|move|delete                  List, scaffold, move (auto-migrates resources), or delete Clips
+  clip list|create|move|duplicate|delete        List, scaffold, move, duplicate, or delete Clips
   resource list|import|promote                  Manage dual-layer Project & Common Resources
   pack export|import                            Export/import modular .zip packs (presets & resources optional)
   state|presets|exports|capabilities            Inspect UI state, presets, rendered exports, and FFmpeg`);
@@ -443,6 +541,16 @@ switch (cmd) {
     break;
   case 'exports':
     await cmdExports();
+    break;
+  case 'live':
+  case 'diagnostics':
+    await cmdLive();
+    break;
+  case 'snapshot':
+    await cmdSnapshot(positional, flags);
+    break;
+  case 'render':
+    await cmdRender(positional, flags);
     break;
   default:
     outJson({ ok: false, error: `Unknown command: ${cmd}. Run with --help for usage.` }, 2);

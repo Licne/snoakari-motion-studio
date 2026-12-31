@@ -14,6 +14,7 @@ export interface WorkspacePaths {
   exports: string;
   tools: string;
   ffmpegDir: string;
+  snapshots: string;
   stateFile: string;
   // Legacy paths (one-time startup migration only)
   legacyScenes: string;
@@ -35,6 +36,7 @@ export function resolveWorkspacePaths(): WorkspacePaths {
     exports: path.join(root, 'exports'),
     tools: path.join(root, '.tools'),
     ffmpegDir: path.join(root, '.tools', 'ffmpeg'),
+    snapshots: path.join(root, '.snapshots'),
     stateFile: path.join(root, 'state.json'),
     legacyScenes: path.join(root, 'scenes'),
     legacyAssets: path.join(root, 'assets'),

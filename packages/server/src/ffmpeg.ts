@@ -17,6 +17,7 @@ export interface ServerCapabilities {
   wingetAvailable?: boolean;
   platform?: string;
   proresSupported: boolean;
+  gifSupported?: boolean;
 }
 
 export interface FfmpegInstallState {
@@ -252,7 +253,8 @@ export class FfmpegManager {
       ffmpegSource: 'none',
       wingetAvailable: this.wingetAvailable,
       platform: process.platform,
-      proresSupported: false
+      proresSupported: false,
+      gifSupported: false
     };
     this.reprobe();
   }
@@ -304,7 +306,8 @@ export class FfmpegManager {
           customFfmpegPath: customPath || undefined,
           wingetAvailable: this.wingetAvailable,
           platform: process.platform,
-          proresSupported: true
+          proresSupported: true,
+          gifSupported: true
         };
         return this.getCapabilities();
       }
@@ -317,7 +320,8 @@ export class FfmpegManager {
       customFfmpegPath: customPath || undefined,
       wingetAvailable: this.wingetAvailable,
       platform: process.platform,
-      proresSupported: false
+      proresSupported: false,
+      gifSupported: false
     };
     return this.getCapabilities();
   }

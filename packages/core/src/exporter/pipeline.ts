@@ -417,6 +417,15 @@ function makeTimestampTag(): string {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
+function makeNamePrefix(sceneId: string, customPrefix?: string): string {
+  const cleaned = String(customPrefix || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  return cleaned || sceneId;
+}
+
 function resolveMediabunnyQuality(preset: ExportQualityPreset): Quality {
   if (preset === 'medium') return QUALITY_MEDIUM;
   if (preset === 'very-high') return QUALITY_VERY_HIGH;
@@ -555,6 +564,7 @@ export interface ExportMp4Options {
   quality?: ExportQualityPreset;
   params: SceneParams;
   modeSuffix: string;
+  fileNamePrefix?: string;
   preferredCodec: Mp4Codec;
   includeAudio: boolean;
   volume: number;
@@ -583,6 +593,7 @@ export async function exportMp4ToDisk(opts: ExportMp4Options): Promise<ExportFin
     quality = 'high',
     params,
     modeSuffix,
+    fileNamePrefix,
     preferredCodec,
     includeAudio,
     volume,
@@ -615,7 +626,7 @@ export async function exportMp4ToDisk(opts: ExportMp4Options): Promise<ExportFin
     throw new Error('No supported MP4 video codec (H.264/HEVC) found in WebCodecs.');
   }
 
-  const fileName = `${scene.meta.id}_${modeSuffix}_${fps}fps_${makeTimestampTag()}.mp4`;
+  const fileName = `${makeNamePrefix(scene.meta.id, fileNamePrefix)}_${modeSuffix}_${fps}fps_${makeTimestampTag()}.mp4`;
   const job = await bridge.startExportJob({
     sceneId: scene.meta.id,
     format: 'mp4',
@@ -731,6 +742,7 @@ export interface ExportWebmOptions {
   params: SceneParams;
   hasAlpha: boolean;
   modeSuffix: string;
+  fileNamePrefix?: string;
   preferredCodec: WebmCodec;
   includeAudio: boolean;
   volume: number;
@@ -761,6 +773,7 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
     params,
     hasAlpha,
     modeSuffix,
+    fileNamePrefix,
     preferredCodec,
     includeAudio,
     volume,
@@ -793,7 +806,7 @@ export async function exportWebmToDisk(opts: ExportWebmOptions): Promise<ExportF
     throw new Error('No supported WebM video codec (VP8/VP9) available in WebCodecs.');
   }
 
-  const fileName = `${scene.meta.id}_${modeSuffix}_${fps}fps_${makeTimestampTag()}.webm`;
+  const fileName = `${makeNamePrefix(scene.meta.id, fileNamePrefix)}_${modeSuffix}_${fps}fps_${makeTimestampTag()}.webm`;
   const job = await bridge.startExportJob({
     sceneId: scene.meta.id,
     format: 'webm',
@@ -1024,6 +1037,7 @@ export interface ExportProResMovOptions {
   fps?: ExportFps;
   params: SceneParams;
   modeSuffix: string;
+  fileNamePrefix?: string;
   includeAudio: boolean;
   volume: number;
   audioDataSources: string[];
@@ -1051,6 +1065,7 @@ export async function exportProResMovToDisk(opts: ExportProResMovOptions): Promi
     fps = 60,
     params,
     modeSuffix,
+    fileNamePrefix,
     includeAudio,
     volume,
     audioDataSources,
@@ -1071,7 +1086,7 @@ export async function exportProResMovToDisk(opts: ExportProResMovOptions): Promi
   await warmup(range.start);
   throwIfAborted(signal);
 
-  const fileName = `${scene.meta.id}_${modeSuffix}_prores4444_${fps}fps_${makeTimestampTag()}.mov`;
+  const fileName = `${makeNamePrefix(scene.meta.id, fileNamePrefix)}_${modeSuffix}_prores4444_${fps}fps_${makeTimestampTag()}.mov`;
   const job = await bridge.startExportJob({
     sceneId: scene.meta.id,
     format: 'prores-mov',
@@ -1148,6 +1163,7 @@ export interface ExportPngSequenceOptions {
   endTimeSec?: number;
   fps?: ExportFps;
   modeSuffix: string;
+  fileNamePrefix?: string;
   warmup: (startSec: number) => Promise<void>;
   renderAtTime: (t: number) => Promise<void>;
   onProgress?: (progress: ExportProgress) => void;
@@ -1167,6 +1183,7 @@ export async function exportPngSequenceToDisk(opts: ExportPngSequenceOptions): P
     endTimeSec,
     fps = 60,
     modeSuffix,
+    fileNamePrefix,
     warmup,
     renderAtTime,
     onProgress,
@@ -1180,7 +1197,7 @@ export async function exportPngSequenceToDisk(opts: ExportPngSequenceOptions): P
   await warmup(range.start);
   throwIfAborted(signal);
 
-  const folderName = `${scene.meta.id}_${modeSuffix}_${fps}fps_png_${makeTimestampTag()}`;
+  const folderName = `${makeNamePrefix(scene.meta.id, fileNamePrefix)}_${modeSuffix}_${fps}fps_png_${makeTimestampTag()}`;
   const job = await bridge.startExportJob({
     sceneId: scene.meta.id,
     format: 'png-sequence',
@@ -1231,6 +1248,7 @@ export interface ExportWavOptions {
   startTimeSec?: number;
   endTimeSec?: number;
   params: SceneParams;
+  fileNamePrefix?: string;
   volume: number;
   audioDataSources: string[];
   media: AssetMediaManager;
@@ -1251,6 +1269,7 @@ export async function exportWavToDisk(opts: ExportWavOptions): Promise<ExportFin
     startTimeSec,
     endTimeSec,
     params,
+    fileNamePrefix,
     volume,
     audioDataSources,
     media,
@@ -1265,7 +1284,7 @@ export async function exportWavToDisk(opts: ExportWavOptions): Promise<ExportFin
 
   const range = resolveClipRange(duration, startTimeSec, endTimeSec);
   onProgress?.({ phase: 'audio', currentFrame: 0, totalFrames: 1, fps: 0, etaSec: 0 });
-  const fileName = `${scene.meta.id}_audio_${makeTimestampTag()}.wav`;
+  const fileName = `${makeNamePrefix(scene.meta.id, fileNamePrefix)}_audio_${makeTimestampTag()}.wav`;
   const job = await bridge.startExportJob({
     sceneId: scene.meta.id,
     format: 'wav',
@@ -1308,6 +1327,167 @@ export async function exportWavToDisk(opts: ExportWavOptions): Promise<ExportFin
     } catch {
       // ignore
     }
+    try {
+      await bridge.abortExportJob(job.jobId);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+export interface ExportGifOptions {
+  bridge: StudioBridge;
+  canvas: HTMLCanvasElement;
+  scene: SceneSpec;
+  duration: number;
+  startTimeSec?: number;
+  endTimeSec?: number;
+  fps?: ExportFps;
+  hasAlpha: boolean;
+  modeSuffix: string;
+  fileNamePrefix?: string;
+  warmup: (startSec: number) => Promise<void>;
+  renderAtTime: (t: number) => Promise<void>;
+  onProgress?: (progress: ExportProgress) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * Streams lossless PNG frames into a server-managed FFmpeg palettegen/paletteuse pipe
+ * to produce crisp, transparency-capable animated GIFs directly on disk.
+ */
+export async function exportGifToDisk(opts: ExportGifOptions): Promise<ExportFinalizeResult> {
+  const {
+    bridge,
+    canvas,
+    scene,
+    duration,
+    startTimeSec,
+    endTimeSec,
+    fps = 24,
+    hasAlpha,
+    modeSuffix,
+    fileNamePrefix,
+    warmup,
+    renderAtTime,
+    onProgress,
+    signal
+  } = opts;
+
+  const range = resolveClipRange(duration, startTimeSec, endTimeSec);
+  const effectiveFps = Math.min(30, Math.max(10, fps));
+  const totalFrames = Math.max(1, Math.round(range.clipDuration * effectiveFps));
+
+  onProgress?.({ phase: 'warmup', currentFrame: 0, totalFrames, fps: 0, etaSec: 0 });
+  await warmup(range.start);
+  throwIfAborted(signal);
+
+  const fileName = `${makeNamePrefix(scene.meta.id, fileNamePrefix)}_${modeSuffix}_${effectiveFps}fps_${makeTimestampTag()}.gif`;
+  const job = await bridge.startExportJob({
+    sceneId: scene.meta.id,
+    format: 'gif',
+    fileName,
+    width: canvas.width,
+    height: canvas.height,
+    fps: effectiveFps,
+    transparent: hasAlpha
+  });
+
+  const yielder = new UnthrottledYielder();
+
+  try {
+    const startPerf = performance.now();
+    for (let i = 0; i < totalFrames; i++) {
+      throwIfAborted(signal);
+      const sceneTime = Math.min(range.end, range.start + i / effectiveFps);
+      await renderAtTime(sceneTime);
+
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error(`Failed to encode PNG frame ${i} for GIF pipe`);
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      await bridge.writeExportFrame(job.jobId, i, bytes);
+
+      if (i % 2 === 0 || i === totalFrames - 1) {
+        const elapsed = Math.max(0.001, (performance.now() - startPerf) / 1000);
+        const curFps = (i + 1) / elapsed;
+        const etaSec = Math.max(0, (totalFrames - (i + 1)) / Math.max(1, curFps));
+        onProgress?.({ phase: 'rendering', currentFrame: i + 1, totalFrames, fps: curFps, etaSec });
+        await yielder.yieldFrame();
+      }
+    }
+
+    onProgress?.({ phase: 'finalizing', currentFrame: totalFrames, totalFrames, fps: 0, etaSec: 0 });
+    return await bridge.finalizeExportJob(job.jobId);
+  } catch (err) {
+    try {
+      await bridge.abortExportJob(job.jobId);
+    } catch {
+      // ignore
+    }
+    throw err;
+  } finally {
+    yielder.dispose();
+  }
+}
+
+export interface ExportStillPngOptions {
+  bridge: StudioBridge;
+  canvas: HTMLCanvasElement;
+  scene: SceneSpec;
+  timeSec: number;
+  modeSuffix: string;
+  fileNamePrefix?: string;
+  warmup: (startSec: number) => Promise<void>;
+  renderAtTime: (t: number) => Promise<void>;
+  onProgress?: (progress: ExportProgress) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * Renders a single frame at full export scale and writes a lossless PNG straight to `workspace/exports/`.
+ */
+export async function exportStillPngToDisk(opts: ExportStillPngOptions): Promise<ExportFinalizeResult> {
+  const {
+    bridge,
+    canvas,
+    scene,
+    timeSec,
+    modeSuffix,
+    fileNamePrefix,
+    warmup,
+    renderAtTime,
+    onProgress,
+    signal
+  } = opts;
+
+  onProgress?.({ phase: 'warmup', currentFrame: 0, totalFrames: 1, fps: 0, etaSec: 0 });
+  await warmup(timeSec);
+  throwIfAborted(signal);
+
+  onProgress?.({ phase: 'rendering', currentFrame: 0, totalFrames: 1, fps: 0, etaSec: 0 });
+  await renderAtTime(timeSec);
+  throwIfAborted(signal);
+
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('Failed to encode PNG still frame');
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+
+  const tTag = `${Math.max(0, timeSec).toFixed(2).replace('.', 'p')}s`;
+  const fileName = `${makeNamePrefix(scene.meta.id, fileNamePrefix)}_${modeSuffix}_${tTag}_${makeTimestampTag()}.png`;
+  const job = await bridge.startExportJob({
+    sceneId: scene.meta.id,
+    format: 'png-still',
+    fileName,
+    width: canvas.width,
+    height: canvas.height
+  });
+
+  try {
+    onProgress?.({ phase: 'finalizing', currentFrame: 1, totalFrames: 1, fps: 0, etaSec: 0 });
+    await bridge.writeExportChunk(job.jobId, bytes, 0);
+    return await bridge.finalizeExportJob(job.jobId);
+  } catch (err) {
     try {
       await bridge.abortExportJob(job.jobId);
     } catch {

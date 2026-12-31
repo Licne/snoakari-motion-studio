@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Download, Film, Folder, FolderPlus, Globe, Plus, Search, Settings } from 'lucide-react';
+import { Camera, CopyPlus, Download, Film, Folder, FolderPlus, Globe, Plus, Search, Settings } from 'lucide-react';
 import { I18N, tLabel } from '../i18n/index.js';
 import { useStudioStore } from '../store/useStudioStore.js';
 
@@ -14,6 +14,9 @@ export const CommandPalette: React.FC = () => {
   const setActiveProjectFilter = useStudioStore(s => s.setActiveProjectFilter);
   const openProjectModal = useStudioStore(s => s.openProjectModal);
   const openClipCreateModal = useStudioStore(s => s.openClipCreateModal);
+  const activeKey = useStudioStore(s => s.activeKey);
+  const duplicateClip = useStudioStore(s => s.duplicateClip);
+  const exportStillPng = useStudioStore(s => s.exportStillPng);
   const setExportModalOpen = useStudioStore(s => s.setExportModalOpen);
   const setSettingsModalOpen = useStudioStore(s => s.setSettingsModalOpen);
 
@@ -69,7 +72,9 @@ export const CommandPalette: React.FC = () => {
           <div className="max-h-80 overflow-y-auto p-1.5">
             {/* Quick Actions */}
             {(!query ||
-              'settings preferences font scale ui ffmpeg prores 设置 偏好 字号 缩放'.includes(query)) && (
+              'settings preferences font scale ui ffmpeg prores gif png still snapshot duplicate clone 设置 偏好 字号 缩放 截图 克隆'.includes(
+                query
+              )) && (
               <div className="mb-2">
                 <div className="px-2 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-[#6d7386]">
                   Actions
@@ -111,6 +116,34 @@ export const CommandPalette: React.FC = () => {
                     </button>
                   </>
                 )}
+                {activeKey &&
+                  (!query || 'png still frame snapshot 截图 单帧'.includes(query)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        void exportStillPng();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
+                    >
+                      <Camera className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>{t.exportStillPng}</span>
+                    </button>
+                  )}
+                {activeKey &&
+                  (!query || 'duplicate clone copy 克隆 复制 副本'.includes(query)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        void duplicateClip(activeKey);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
+                    >
+                      <CopyPlus className="h-3.5 w-3.5 text-[#818cf8]" />
+                      <span>{t.duplicateClip}</span>
+                    </button>
+                  )}
                 <button
                   type="button"
                   onClick={() => {

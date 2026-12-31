@@ -18,6 +18,7 @@ workspace/exports/*
 !workspace/exports/.gitkeep
 workspace/state.json
 workspace/.tools/
+workspace/.snapshots/
 
 # Legacy v1.0-v1.2 workspace folders (auto-migrated at startup; never tracked)
 workspace/scenes/

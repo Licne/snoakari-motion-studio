@@ -22,10 +22,14 @@
   - **偏好设置面板（`Ctrl+,`）**：整合字号缩放实时预览、语言、默认预览画质/舞台背景、侧栏重置、快捷键速查与 FFmpeg 工具管理。
   - **FFmpeg 一键安装与热探测**：服务端新增 `FfmpegManager`，支持一键下载官方便携版至 `workspace/.tools/ffmpeg/`（仅提取单个可执行文件、自动适配 Windows 系统代理、免管理员权限、免重启即时解锁），同时兼容系统 `PATH` / `FFMPEG_PATH` / WinGet 兜底与手动指定路径；导出弹窗未解锁时支持一键直达配置。
   - **ProRes 4444 色彩准确度与引导**：补齐 BT.709 色彩矩阵/色域标签与 16-bit Alpha 声明，导出弹窗选中 ProRes 4444 时提示使用剪辑软件或 VLC/PotPlayer 播放。
+- 完成 **AI 视觉自检闭环 + 高频工作台体验包（`v1.4` 能力集）**：
+  - **AI 视觉快照拼图与实时遥测闭环**：新增 `packages/server/src/agent.ts` 实时遥测与 SSE `agent-command` RPC 通道（含 2.5s Vite 重连宽限窗与多标签防重复认领），前端实现无感离屏渲染的 6 帧 Contact Sheet / 单帧快照生成器（含 `renderMs`、`nonEmptyPct` 像素覆盖率与运行时错误采集，自动落盘至已 gitignore 的 `workspace/.snapshots/`）；`studio-cli.mjs` 与配套 Skill 新增 `snapshot`、`live`/`diagnostics` 与 `render` 命令行导出。
+  - **单帧 PNG / 透明 GIF / 批量导出**：扩展 `@snoakari/core` 与 `@snoakari/server` 导出管线，支持舞台工具栏一键保存全尺寸当前帧 PNG（`png-still`）、基于 FFmpeg 双阶段调色板优化的高质量透明 GIF（`gif`），以及 Export 弹窗「批量导出」标签页（支持当前片段多预设或当前项目多片段排队连续渲染）。
+  - **时间轴与片段高频打磨**：新增播放倍速切换（`0.25x`~`2x`，快捷键 `[`/`]`）、舞台 `I`/`O`/`A-B` 区间高亮循环预览与导出联动，以及「克隆片段副本」（`POST /api/clips/duplicate` + UI 菜单 + CLI，自动重写 `meta.id` 与预设缩略图）。
 
 ## Next Suggested Starting Point
 
-- 按 [docs/ROADMAP.md](./docs/ROADMAP.md) 推进 V2.3（Shot 分段哈希缓存 + FFmpeg `concat -c copy` 增量重渲 & 代理）或 V2.4（Agent 视觉快照自检闭环 & 桌面端封装），或更换新的内置示例片段。
+- 按 [docs/ROADMAP.md](./docs/ROADMAP.md) 推进 V2.3（Shot 分段哈希缓存 + FFmpeg `concat -c copy` 增量重渲 & 非常规视频 Proxy 代理）、同步公开文档 [README.md](../README.md) / [docs/SCENE_CONTRACT.md](./SCENE_CONTRACT.md) 到最新版本，或基于新技能实测创作新片段/更换内置示例。
 
 ## Open Decisions / Notes
 

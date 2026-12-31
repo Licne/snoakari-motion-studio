@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import type { AgentCommandEvent, PlaybackRate } from '@snoakari/core';
 import { I18N } from './i18n/index.js';
 import { studioEngine } from './engine/controller.js';
 import { useStudioStore } from './store/useStudioStore.js';
@@ -27,6 +28,8 @@ export const App: React.FC = () => {
   const boot = useStudioStore(s => s.boot);
   const syncWorkspaceFromServer = useStudioStore(s => s.syncWorkspaceFromServer);
   const hotReloadScene = useStudioStore(s => s.hotReloadScene);
+  const handleAgentCommand = useStudioStore(s => s.handleAgentCommand);
+  const reportTelemetryNow = useStudioStore(s => s.reportTelemetryNow);
   const lang = useStudioStore(s => s.lang);
   const uiScale = useStudioStore(s => s.uiScale);
   const obsMode = useStudioStore(s => s.obsMode);
@@ -110,6 +113,26 @@ export const App: React.FC = () => {
       } else if (e.key === '0') {
         studioEngine.pause();
         studioEngine.seekTo(0);
+      } else if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        const tNow = studioEngine.getCurrentTime();
+        const end = st.exportRangeEnd > tNow + 0.1 ? st.exportRangeEnd : st.duration;
+        st.setExportRange(tNow, end);
+        st.setExportRangeEnabled(true);
+      } else if (e.key.toLowerCase() === 'o' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        const tNow = studioEngine.getCurrentTime();
+        const start = st.exportRangeStart < tNow - 0.1 ? st.exportRangeStart : 0;
+        st.setExportRange(start, tNow);
+        st.setExportRangeEnabled(true);
+      } else if (e.key === '[' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const rates: PlaybackRate[] = [0.25, 0.5, 1, 1.5, 2];
+        const idx = rates.indexOf(st.playbackRate);
+        if (idx > 0) st.setPlaybackRate(rates[idx - 1]);
+      } else if (e.key === ']' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const rates: PlaybackRate[] = [0.25, 0.5, 1, 1.5, 2];
+        const idx = rates.indexOf(st.playbackRate);
+        if (idx >= 0 && idx < rates.length - 1) st.setPlaybackRate(rates[idx + 1]);
       } else if (e.code === 'Escape' && st.obsMode) {
         setObsMode(false);
       }
@@ -139,19 +162,36 @@ export const App: React.FC = () => {
     }
 
     const es = new EventSource('/api/events');
+    const onReady = () => {
+      reportTelemetryNow();
+    };
     const onWorkspaceChanged = () => {
       void syncWorkspaceFromServer();
     };
+    const onAgentCommand = (ev: Event) => {
+      try {
+        const cmd = JSON.parse((ev as MessageEvent).data) as AgentCommandEvent;
+        if (cmd?.reqId && cmd?.action) {
+          void handleAgentCommand(cmd);
+        }
+      } catch {
+        // ignore malformed SSE payload
+      }
+    };
+    es.addEventListener('ready', onReady);
     es.addEventListener('workspace-changed', onWorkspaceChanged);
+    es.addEventListener('agent-command', onAgentCommand);
     cleanups.push(() => {
+      es.removeEventListener('ready', onReady);
       es.removeEventListener('workspace-changed', onWorkspaceChanged);
+      es.removeEventListener('agent-command', onAgentCommand);
       es.close();
     });
 
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [hotReloadScene, syncWorkspaceFromServer]);
+  }, [hotReloadScene, syncWorkspaceFromServer, handleAgentCommand, reportTelemetryNow]);
 
   const startResizeLeft = (e: React.MouseEvent) => {
     e.preventDefault();

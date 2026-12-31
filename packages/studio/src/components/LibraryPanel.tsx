@@ -3,6 +3,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   Archive,
   Copy,
+  CopyPlus,
   Folder,
   FolderInput,
   FolderOpen,
@@ -47,6 +48,7 @@ export const LibraryPanel: React.FC = () => {
   const openProjectModal = useStudioStore(s => s.openProjectModal);
   const openClipCreateModal = useStudioStore(s => s.openClipCreateModal);
   const moveClip = useStudioStore(s => s.moveClip);
+  const duplicateClip = useStudioStore(s => s.duplicateClip);
   const deleteClip = useStudioStore(s => s.deleteClip);
   const revealClipFolder = useStudioStore(s => s.revealClipFolder);
   const openPackModal = useStudioStore(s => s.openPackModal);
@@ -433,6 +435,14 @@ export const LibraryPanel: React.FC = () => {
                               </DropdownMenu.Portal>
                             </DropdownMenu.Sub>
                           )}
+
+                          <DropdownMenu.Item
+                            onSelect={() => void duplicateClip(info.scopeKey)}
+                            className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 outline-none data-[highlighted]:bg-[#6366f1]/20 data-[highlighted]:text-white"
+                          >
+                            <CopyPlus className="h-3.5 w-3.5" />
+                            <span>{t.duplicateClip}</span>
+                          </DropdownMenu.Item>
 
                           <DropdownMenu.Item
                             onSelect={() => void revealClipFolder(info.scopeKey)}

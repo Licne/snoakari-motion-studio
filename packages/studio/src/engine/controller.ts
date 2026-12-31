@@ -8,12 +8,17 @@ import {
   SubtitleManager,
   VideoMediaManager,
   clamp,
+  exportGifToDisk,
   exportMp4ToDisk,
   exportPngSequenceToDisk,
   exportProResMovToDisk,
+  exportStillPngToDisk,
   exportWavToDisk,
   exportWebmToDisk,
+  type AgentSnapshotFrameMetric,
+  type AgentSnapshotRequest,
   type AssetRecord,
+  type BgMode,
   type ExportFinalizeResult,
   type ExportFormat,
   type ExportFps,
@@ -21,6 +26,7 @@ import {
   type ExportQualityPreset,
   type ExportScale,
   type Mp4Codec,
+  type PlaybackRate,
   type SceneDiagnosticError,
   type SceneEntryInfo,
   type SceneParams,
@@ -62,14 +68,62 @@ export interface ExportSettingsSnapshot {
 export interface EngineStateAccessor {
   getDuration: () => number;
   getLoop: () => boolean;
+  getPlaybackRate: () => PlaybackRate;
+  getPlaybackRange: () => { enabled: boolean; start: number; end: number };
   getParams: () => SceneParams;
   getLogicalSize: () => { width: number; height: number };
   getPreviewQuality: () => 'auto' | 'half' | 'full';
-  getBgMode: () => 'checker' | 'dark' | 'light' | 'green' | 'blue';
+  getBgMode: () => BgMode;
   getBackdrop: () => StageBackdropConfig | null;
   getObsMode: () => boolean;
   getAudioSettings: () => { enabled: boolean; volume: number };
   getExportSettings: () => ExportSettingsSnapshot;
+}
+
+export interface ExportRunOverrides {
+  params?: SceneParams;
+  duration?: number;
+  bgMode?: BgMode;
+  logicalWidth?: number;
+  logicalHeight?: number;
+  backdrop?: StageBackdropConfig | null;
+  fps?: ExportFps;
+  quality?: ExportQualityPreset;
+  scale?: ExportScale;
+  rangeEnabled?: boolean;
+  rangeStart?: number;
+  rangeEnd?: number;
+  atTime?: number;
+  fileNamePrefix?: string;
+}
+
+export interface SnapshotRenderInput {
+  scopeKey: string;
+  spec: SceneSpec;
+  isActiveScene: boolean;
+  duration: number;
+  params: SceneParams;
+  logicalWidth: number;
+  logicalHeight: number;
+  bgMode: BgMode;
+  backdrop: StageBackdropConfig | null;
+  req: AgentSnapshotRequest;
+}
+
+export interface SnapshotRenderOutput {
+  pngBlob: Blob;
+  imageFileName: string;
+  data: {
+    scopeKey: string;
+    mode: 'contact-sheet' | 'single';
+    width: number;
+    height: number;
+    logicalSize: { width: number; height: number };
+    duration: number;
+    bgMode: BgMode;
+    frames: AgentSnapshotFrameMetric[];
+    diagnostics: SceneDiagnosticError[];
+  };
 }
 
 /**
@@ -205,17 +259,25 @@ export class StudioEngineController {
       if (this.isExporting || !this.canvas || !this.ctx || !this.accessor) return;
 
       const duration = this.accessor.getDuration();
+      const rate = this.accessor.getPlaybackRate();
+      const range = this.accessor.getPlaybackRange();
+      const useRange = range.enabled && range.end > range.start + 0.05;
+      const playStart = useRange ? clamp(range.start, 0, Math.max(0, duration - 0.05)) : 0;
+      const playEnd = useRange ? clamp(range.end, playStart + 0.05, duration) : duration;
       let shouldRender = this.dirty;
 
       if (this.playing) {
-        this.currentTime += dt;
-        if (this.currentTime >= duration) {
+        this.currentTime += dt * rate;
+        if (this.currentTime >= playEnd) {
           if (this.accessor.getLoop()) {
-            this.currentTime = duration > 0 ? this.currentTime % duration : 0;
-            void this.playAudioFrom(0);
+            const span = Math.max(0.05, playEnd - playStart);
+            this.currentTime = playStart + ((this.currentTime - playStart) % span);
+            if (rate === 1) void this.playAudioFrom(this.currentTime);
+            else this.audio.stop();
           } else {
-            this.currentTime = duration;
+            this.currentTime = playEnd;
             this.setPlayingInternal(false);
+            this.audio.stop();
           }
         }
         shouldRender = true;
@@ -385,6 +447,10 @@ export class StudioEngineController {
 
   async playAudioFrom(offsetSec: number): Promise<void> {
     if (!this.accessor) return;
+    if (this.accessor.getPlaybackRate() !== 1) {
+      this.audio.stop();
+      return;
+    }
     const scene = this.host.getActiveScene();
     if (!scene) return;
     const { enabled, volume } = this.accessor.getAudioSettings();
@@ -402,13 +468,26 @@ export class StudioEngineController {
     });
   }
 
+  onPlaybackRateChanged(rate: PlaybackRate): void {
+    if (!this.playing) return;
+    if (rate !== 1) {
+      this.audio.stop();
+    } else {
+      void this.playAudioFrom(this.currentTime);
+    }
+  }
+
   replay(withAudio = true): void {
-    this.currentTime = 0;
+    const duration = this.accessor?.getDuration() ?? 5;
+    const range = this.accessor?.getPlaybackRange();
+    const useRange = Boolean(range?.enabled && range.end > range.start + 0.05);
+    const startSec = useRange && range ? clamp(range.start, 0, Math.max(0, duration - 0.05)) : 0;
+    this.currentTime = startSec;
     this.lastTs = performance.now();
     this.setPlayingInternal(true);
     this.markDirty();
     this.emitTimeline();
-    if (withAudio) void this.playAudioFrom(0);
+    if (withAudio) void this.playAudioFrom(startSec);
   }
 
   pause(): void {
@@ -419,7 +498,11 @@ export class StudioEngineController {
 
   resume(): void {
     const duration = this.accessor?.getDuration() ?? 5;
-    if (this.currentTime >= duration - 0.01) {
+    const range = this.accessor?.getPlaybackRange();
+    const useRange = Boolean(range?.enabled && range.end > range.start + 0.05);
+    const playStart = useRange && range ? clamp(range.start, 0, Math.max(0, duration - 0.05)) : 0;
+    const playEnd = useRange && range ? clamp(range.end, playStart + 0.05, duration) : duration;
+    if (this.currentTime < playStart - 0.01 || this.currentTime >= playEnd - 0.01) {
       this.replay(true);
       return;
     }
@@ -544,7 +627,8 @@ export class StudioEngineController {
 
   async runExport(
     format: ExportFormat,
-    onProgress: (p: ExportProgress) => void
+    onProgress: (p: ExportProgress) => void,
+    overrides?: ExportRunOverrides
   ): Promise<ExportFinalizeResult | null> {
     const scene = this.host.getActiveScene();
     if (!scene || !this.canvas || !this.ctx || !this.accessor || this.isExporting) return null;
@@ -556,15 +640,27 @@ export class StudioEngineController {
     const prevTime = this.currentTime;
     this.pause();
 
-    const mode = this.accessor.getBgMode();
-    const backdrop = this.accessor.getBackdrop();
-    const duration = this.accessor.getDuration();
-    const params = { ...this.accessor.getParams() };
-    const { width, height } = this.accessor.getLogicalSize();
+    const mode = overrides?.bgMode ?? this.accessor.getBgMode();
+    const backdrop = overrides?.backdrop !== undefined ? overrides.backdrop : this.accessor.getBackdrop();
+    const duration = overrides?.duration ?? this.accessor.getDuration();
+    const params = { ...(overrides?.params ?? this.accessor.getParams()) };
+    const defaultSize = this.accessor.getLogicalSize();
+    const width = overrides?.logicalWidth ?? defaultSize.width;
+    const height = overrides?.logicalHeight ?? defaultSize.height;
     const { enabled: includeAudio, volume } = this.accessor.getAudioSettings();
-    const exp = this.accessor.getExportSettings();
+    const baseExp = this.accessor.getExportSettings();
+    const exp: ExportSettingsSnapshot = {
+      ...baseExp,
+      fps: overrides?.fps ?? baseExp.fps,
+      quality: overrides?.quality ?? baseExp.quality,
+      scale: overrides?.scale ?? baseExp.scale,
+      rangeEnabled: overrides?.rangeEnabled ?? baseExp.rangeEnabled,
+      rangeStart: overrides?.rangeStart ?? baseExp.rangeStart,
+      rangeEnd: overrides?.rangeEnd ?? baseExp.rangeEnd
+    };
     const startTimeSec = exp.rangeEnabled ? exp.rangeStart : 0;
     const endTimeSec = exp.rangeEnabled ? exp.rangeEnd : duration;
+    const fileNamePrefix = overrides?.fileNamePrefix;
     const audioDataSources = this.collectAudioDataSources(scene, params);
     const videoSources = this.collectVideoSources(scene, params, backdrop, true);
     const videoAudioClips = this.collectVideoAudioClips(backdrop, true);
@@ -574,7 +670,15 @@ export class StudioEngineController {
     const modeSuffix = format === 'mp4' ? (mode === 'checker' ? 'black' : mode) : mode === 'checker' ? 'alpha' : mode;
 
     this.exportBgFill = effectiveBgFill;
-    this.syncCanvasBackingSize();
+
+    // Sync canvas backing size using effective export dimensions & scale
+    const scale = exp.scale || 1;
+    const bw = Math.max(2, Math.round((width * scale) / 2) * 2);
+    const bh = Math.max(2, Math.round((height * scale) / 2) * 2);
+    if (this.canvas.width !== bw || this.canvas.height !== bh) {
+      this.canvas.width = bw;
+      this.canvas.height = bh;
+    }
 
     const canvas = this.canvas;
     const ctx = this.ctx;
@@ -614,6 +718,22 @@ export class StudioEngineController {
     };
 
     try {
+      if (format === 'png-still') {
+        const targetTime = clamp(overrides?.atTime ?? prevTime, 0, duration);
+        return await exportStillPngToDisk({
+          bridge: this.bridge,
+          canvas,
+          scene,
+          timeSec: targetTime,
+          modeSuffix,
+          fileNamePrefix,
+          warmup,
+          renderAtTime,
+          onProgress,
+          signal: ac.signal
+        });
+      }
+
       if (format === 'mp4') {
         return await exportMp4ToDisk({
           bridge: this.bridge,
@@ -626,6 +746,7 @@ export class StudioEngineController {
           quality: exp.quality,
           params,
           modeSuffix,
+          fileNamePrefix,
           preferredCodec: exp.mp4Codec,
           includeAudio,
           volume,
@@ -653,6 +774,7 @@ export class StudioEngineController {
           params,
           hasAlpha: mode === 'checker',
           modeSuffix,
+          fileNamePrefix,
           preferredCodec: exp.webmCodec,
           includeAudio,
           volume,
@@ -678,12 +800,32 @@ export class StudioEngineController {
           fps: exp.fps,
           params,
           modeSuffix,
+          fileNamePrefix,
           includeAudio,
           volume,
           audioDataSources,
           media: this.media,
           video: this.video,
           videoAudioClips,
+          warmup,
+          renderAtTime,
+          onProgress,
+          signal: ac.signal
+        });
+      }
+
+      if (format === 'gif') {
+        return await exportGifToDisk({
+          bridge: this.bridge,
+          canvas,
+          scene,
+          duration,
+          startTimeSec,
+          endTimeSec,
+          fps: exp.fps,
+          hasAlpha: mode === 'checker',
+          modeSuffix,
+          fileNamePrefix,
           warmup,
           renderAtTime,
           onProgress,
@@ -701,6 +843,7 @@ export class StudioEngineController {
           endTimeSec,
           fps: exp.fps,
           modeSuffix,
+          fileNamePrefix,
           warmup,
           renderAtTime,
           onProgress,
@@ -716,6 +859,7 @@ export class StudioEngineController {
         startTimeSec,
         endTimeSec,
         params,
+        fileNamePrefix,
         volume,
         audioDataSources,
         media: this.media,
@@ -739,6 +883,251 @@ export class StudioEngineController {
       this.emitTimeline();
       if (prevPlaying) {
         this.lastTs = performance.now();
+      }
+    }
+  }
+
+  /**
+   * Non-destructive offscreen visual self-check snapshot renderer for AI agents.
+   * Renders either a multi-frame Contact Sheet grid or a single full-resolution frame PNG
+   * with per-frame timing, pixel coverage metrics, and captured runtime/WebGL diagnostics.
+   */
+  async renderAgentSnapshot(input: SnapshotRenderInput): Promise<SnapshotRenderOutput> {
+    const { scopeKey, spec, isActiveScene, duration, params, logicalWidth, logicalHeight, bgMode, backdrop, req } =
+      input;
+    const mode: 'contact-sheet' | 'single' = req.mode === 'single' ? 'single' : 'contact-sheet';
+    const capturedDiagnostics: SceneDiagnosticError[] = [];
+
+    const useTempHost = !isActiveScene || this.isExporting;
+    const host = useTempHost
+      ? new SceneHost(this.media, this.video, this.subtitles, this.audioAnalysis)
+      : this.host;
+    const offErr = host.onError(err => capturedDiagnostics.push(err));
+
+    const drawChecker = (c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, cell = 12) => {
+      c.save();
+      c.beginPath();
+      c.rect(x, y, w, h);
+      c.clip();
+      c.fillStyle = '#181a22';
+      c.fillRect(x, y, w, h);
+      c.fillStyle = '#232632';
+      for (let yy = y; yy < y + h; yy += cell) {
+        for (let xx = x; xx < x + w; xx += cell) {
+          if ((((xx - x) / cell) + ((yy - y) / cell)) % 2 === 0) {
+            c.fillRect(xx, yy, cell, cell);
+          }
+        }
+      }
+      c.restore();
+    };
+
+    const measureNonEmptyPct = (frameCtx: CanvasRenderingContext2D, w: number, h: number): number => {
+      try {
+        const data = frameCtx.getImageData(0, 0, w, h).data;
+        const step = Math.max(2, Math.floor(Math.sqrt((w * h) / 4096)));
+        let sampled = 0;
+        let nonEmpty = 0;
+        for (let y = 0; y < h; y += step) {
+          for (let x = 0; x < w; x += step) {
+            sampled++;
+            const idx = (y * w + x) * 4;
+            if (data[idx + 3] > 8) nonEmpty++;
+          }
+        }
+        return sampled > 0 ? Number(((nonEmpty / sampled) * 100).toFixed(1)) : 0;
+      } catch {
+        return -1;
+      }
+    };
+
+    try {
+      if (useTempHost) {
+        await host.mountScene(spec, logicalWidth, logicalHeight);
+      }
+
+      const times: number[] = (() => {
+        if (mode === 'single') {
+          const tVal =
+            req.singleTime === 'playhead' || req.singleTime === undefined
+              ? clamp(this.currentTime, 0, duration)
+              : clamp(Number(req.singleTime) || 0, 0, duration);
+          return [Number(tVal.toFixed(3))];
+        }
+        if (Array.isArray(req.times) && req.times.length > 0) {
+          return req.times
+            .slice(0, 16)
+            .map(v => Number(clamp(Number(v) || 0, 0, duration).toFixed(3)));
+        }
+        const count = clamp(Math.round(Number(req.frames) || 6), 1, 16);
+        if (count === 1) return [Number((duration * 0.5).toFixed(3))];
+        // Sample 5%..95% by default so frames never waste tiles on blank t=0 / t=duration fades
+        const out: number[] = [];
+        for (let i = 0; i < count; i++) {
+          const pct = 0.05 + (0.9 * i) / (count - 1);
+          out.push(Number((duration * pct).toFixed(3)));
+        }
+        return out;
+      })();
+
+      const tileW =
+        mode === 'single'
+          ? clamp(Math.round(Number(req.tileWidth) || Math.min(logicalWidth, 1600)), 320, 1920)
+          : clamp(Math.round(Number(req.tileWidth) || 560), 240, 1080);
+      const tileH = Math.max(2, Math.round((tileW * logicalHeight) / Math.max(1, logicalWidth)));
+
+      const frameCanvas = document.createElement('canvas');
+      frameCanvas.width = tileW;
+      frameCanvas.height = tileH;
+      const frameCtx = frameCanvas.getContext('2d', { alpha: true, willReadFrequently: true });
+      if (!frameCtx) throw new Error('Failed to create offscreen 2D context for snapshot');
+
+      // Warm up assets/fonts/shaders on first timestamp (keep transparent buffer to measure real alpha coverage)
+      await host.warmupForExport({
+        canvas: frameCanvas,
+        ctx: frameCtx,
+        logicalWidth,
+        logicalHeight,
+        t: times[0],
+        duration,
+        params,
+        exportBgFill: null,
+        backdrop,
+        isExport: false
+      });
+
+      const cols =
+        mode === 'single'
+          ? 1
+          : clamp(
+              Math.round(Number(req.cols) || (times.length <= 2 ? times.length : times.length <= 4 ? 2 : 3)),
+              1,
+              4
+            );
+      const rows = Math.ceil(times.length / cols);
+      const pad = mode === 'single' ? 0 : 14;
+      const gap = mode === 'single' ? 0 : 12;
+      const headerH = mode === 'single' ? 0 : 42;
+      const outW = mode === 'single' ? tileW : pad * 2 + cols * tileW + (cols - 1) * gap;
+      const outH = mode === 'single' ? tileH : headerH + pad + rows * tileH + (rows - 1) * gap + pad;
+
+      const sheet = document.createElement('canvas');
+      sheet.width = outW;
+      sheet.height = outH;
+      const sctx = sheet.getContext('2d');
+      if (!sctx) throw new Error('Failed to create snapshot sheet canvas');
+
+      if (mode === 'contact-sheet') {
+        sctx.fillStyle = '#0b0c0f';
+        sctx.fillRect(0, 0, outW, outH);
+
+        // Header bar
+        sctx.fillStyle = '#13151c';
+        sctx.fillRect(0, 0, outW, headerH);
+        sctx.fillStyle = '#252832';
+        sctx.fillRect(0, headerH - 1, outW, 1);
+
+        sctx.fillStyle = '#eceef4';
+        sctx.font = '600 14px "Inter", "Segoe UI", sans-serif';
+        sctx.textBaseline = 'middle';
+        sctx.fillText(`SnoAkari Snapshot · ${scopeKey}`, pad, headerH / 2);
+
+        const metaText = `${logicalWidth}×${logicalHeight} · ${duration.toFixed(2)}s · bg:${bgMode} · ${times.length} frames`;
+        sctx.fillStyle = '#8b90a0';
+        sctx.font = '500 12px "JetBrains Mono", Consolas, monospace';
+        sctx.textAlign = 'right';
+        sctx.fillText(metaText, outW - pad, headerH / 2);
+        sctx.textAlign = 'left';
+      }
+
+      const bgFill = BG_EXPORT_FILLS[bgMode];
+      const frames: AgentSnapshotFrameMetric[] = [];
+
+      for (let i = 0; i < times.length; i++) {
+        const t = times[i];
+        const t0 = performance.now();
+        await host.renderFrameAsync({
+          canvas: frameCanvas,
+          ctx: frameCtx,
+          logicalWidth,
+          logicalHeight,
+          t,
+          duration,
+          params,
+          exportBgFill: null,
+          backdrop,
+          isExport: false
+        });
+        const renderMs = Number((performance.now() - t0).toFixed(2));
+        const nonEmptyPct = measureNonEmptyPct(frameCtx, tileW, tileH);
+        const pct = duration > 0 ? Number(((t / duration) * 100).toFixed(1)) : 0;
+        frames.push({ t, pct, renderMs, nonEmptyPct });
+
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const dx = mode === 'single' ? 0 : pad + col * (tileW + gap);
+        const dy = mode === 'single' ? 0 : headerH + pad + row * (tileH + gap);
+
+        if (bgFill) {
+          sctx.fillStyle = bgFill;
+          sctx.fillRect(dx, dy, tileW, tileH);
+        } else {
+          drawChecker(sctx, dx, dy, tileW, tileH, mode === 'single' ? 16 : 10);
+        }
+        sctx.drawImage(frameCanvas, dx, dy, tileW, tileH);
+
+        if (mode === 'contact-sheet') {
+          sctx.strokeStyle = '#2c3040';
+          sctx.lineWidth = 1;
+          sctx.strokeRect(dx + 0.5, dy + 0.5, tileW - 1, tileH - 1);
+
+          // Time badge (top-left)
+          const leftLabel = `${t.toFixed(2)}s (${Math.round(pct)}%)`;
+          sctx.font = '600 11px "JetBrains Mono", Consolas, monospace';
+          const lw = sctx.measureText(leftLabel).width + 12;
+          sctx.fillStyle = 'rgba(11, 12, 15, 0.78)';
+          sctx.fillRect(dx + 8, dy + 8, lw, 20);
+          sctx.fillStyle = '#e2e8f0';
+          sctx.textBaseline = 'middle';
+          sctx.fillText(leftLabel, dx + 14, dy + 18);
+
+          // Render telemetry badge (top-right)
+          const rightLabel = `${renderMs.toFixed(1)}ms · ${nonEmptyPct >= 0 ? `${nonEmptyPct}% px` : ''}`;
+          const rw = sctx.measureText(rightLabel).width + 12;
+          sctx.fillStyle = nonEmptyPct === 0 ? 'rgba(185, 28, 28, 0.85)' : 'rgba(11, 12, 15, 0.78)';
+          sctx.fillRect(dx + tileW - rw - 8, dy + 8, rw, 20);
+          sctx.fillStyle = nonEmptyPct === 0 ? '#fecaca' : '#a5b4fc';
+          sctx.fillText(rightLabel, dx + tileW - rw - 2, dy + 18);
+        }
+      }
+
+      const pngBlob = await new Promise<Blob | null>(resolve => sheet.toBlob(resolve, 'image/png'));
+      if (!pngBlob) throw new Error('Failed to encode snapshot PNG');
+
+      const d = new Date();
+      const pad2 = (n: number) => String(n).padStart(2, '0');
+      const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+      const imageFileName = `${spec.meta.id}_${mode === 'single' ? 'frame' : 'sheet'}_${stamp}.png`;
+
+      return {
+        pngBlob,
+        imageFileName,
+        data: {
+          scopeKey,
+          mode,
+          width: outW,
+          height: outH,
+          logicalSize: { width: logicalWidth, height: logicalHeight },
+          duration,
+          bgMode,
+          frames,
+          diagnostics: capturedDiagnostics
+        }
+      };
+    } finally {
+      offErr();
+      if (useTempHost) {
+        host.dispose();
       }
     }
   }

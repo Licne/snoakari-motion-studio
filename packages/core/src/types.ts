@@ -10,9 +10,11 @@ export type WebmCodec = 'vp8' | 'vp9';
 
 export type Mp4Codec = 'avc' | 'hevc';
 
-export type ExportVideoContainer = 'mp4' | 'webm' | 'prores-mov';
+export type ExportVideoContainer = 'mp4' | 'webm' | 'prores-mov' | 'gif';
 
-export type ExportFps = 24 | 25 | 30 | 60;
+export type ExportFps = 15 | 24 | 25 | 30 | 60;
+
+export type PlaybackRate = 0.25 | 0.5 | 1 | 1.5 | 2;
 
 export type ExportQualityPreset = 'medium' | 'high' | 'very-high';
 
@@ -601,7 +603,7 @@ export interface WorkspaceStatePayload {
   memory: Record<string, SceneMemory>;
 }
 
-export type ExportFormat = 'mp4' | 'webm' | 'prores-mov' | 'png-sequence' | 'wav';
+export type ExportFormat = 'mp4' | 'webm' | 'prores-mov' | 'gif' | 'png-still' | 'png-sequence' | 'wav';
 
 export type FfmpegSource = 'custom' | 'env' | 'portable' | 'path' | 'winget' | 'none';
 export type FfmpegInstallMethod = 'portable' | 'winget';
@@ -615,6 +617,85 @@ export interface ServerCapabilities {
   wingetAvailable?: boolean;
   platform?: string;
   proresSupported: boolean;
+  gifSupported?: boolean;
+}
+
+export interface LiveTelemetrySnapshot {
+  connected: boolean;
+  activeKey: string | null;
+  playhead: number;
+  duration: number;
+  playing: boolean;
+  playbackRate: PlaybackRate;
+  logicalWidth: number;
+  logicalHeight: number;
+  bgMode: BgMode;
+  rangeEnabled: boolean;
+  rangeStart: number;
+  rangeEnd: number;
+  diagnostics: SceneDiagnosticError[];
+  updatedAt: number;
+}
+
+export interface AgentSnapshotFrameMetric {
+  t: number;
+  pct: number;
+  renderMs: number;
+  nonEmptyPct: number;
+}
+
+export interface AgentSnapshotRequest {
+  scopeKey?: string;
+  mode?: 'contact-sheet' | 'single';
+  times?: number[];
+  frames?: number;
+  singleTime?: number | 'playhead';
+  tileWidth?: number;
+  cols?: number;
+  bgMode?: BgMode;
+  preset?: string;
+  params?: SceneParams;
+  width?: number;
+  height?: number;
+}
+
+export interface AgentSnapshotResult {
+  scopeKey: string;
+  mode: 'contact-sheet' | 'single';
+  imagePath: string;
+  relativePath: string;
+  width: number;
+  height: number;
+  logicalSize: { width: number; height: number };
+  duration: number;
+  bgMode: BgMode;
+  frames: AgentSnapshotFrameMetric[];
+  diagnostics: SceneDiagnosticError[];
+}
+
+export interface AgentExportRequest {
+  scopeKey?: string;
+  format?: ExportFormat;
+  preset?: string;
+  fps?: ExportFps;
+  quality?: ExportQualityPreset;
+  scale?: ExportScale;
+  bgMode?: BgMode;
+  atTime?: number;
+}
+
+export interface AgentCommandEvent {
+  reqId: string;
+  action: 'snapshot' | 'export';
+  payload: AgentSnapshotRequest | AgentExportRequest;
+}
+
+export interface BatchExportItem {
+  id: string;
+  label: string;
+  scopeKey: string;
+  presetName?: string;
+  fileNameSuffix?: string;
 }
 
 export interface FfmpegInstallState {
@@ -646,6 +727,7 @@ export interface ExportStartRequest {
   height?: number;
   fps?: number;
   hasAudio?: boolean;
+  transparent?: boolean;
 }
 
 export interface ExportJobStartResult {
@@ -697,6 +779,10 @@ export interface StudioBridge {
     template?: 'basic' | 'shader' | 'sequence';
   }): Promise<SceneEntryInfo>;
   moveClip(scopeKey: string, targetProjectId: string | null): Promise<{ entry: SceneEntryInfo; migratedResources: number }>;
+  duplicateClip(
+    scopeKey: string,
+    opts?: { newId?: string; newName?: string; includePresets?: boolean }
+  ): Promise<SceneEntryInfo>;
   deleteClip(scopeKey: string): Promise<void>;
 
   listAssets(opts?: { scope?: 'all' | 'common' | 'project'; projectId?: string; kind?: AssetKind }): Promise<AssetRecord[]>;
@@ -749,4 +835,16 @@ export interface StudioBridge {
   listExports(): Promise<ExportFileItem[]>;
   deleteExport(name: string): Promise<void>;
   revealInExplorer(targetPath: string): Promise<void>;
+  reportTelemetry(snapshot: Omit<LiveTelemetrySnapshot, 'connected' | 'updatedAt'>): Promise<void>;
+  claimAgentCommand(reqId: string): Promise<boolean>;
+  submitAgentCommandResult(
+    reqId: string,
+    payload: {
+      ok: boolean;
+      data?: Record<string, unknown>;
+      error?: string;
+      imageBlob?: Blob;
+      imageFileName?: string;
+    }
+  ): Promise<void>;
 }

@@ -42,6 +42,9 @@ node "<skill-dir>/scripts/studio-cli.mjs" clip create intro-title --name "Intro 
 node "<skill-dir>/scripts/studio-cli.mjs" clip move common/intro-title --to cyber-ep12
 node "<skill-dir>/scripts/studio-cli.mjs" clip move project/cyber-ep12/intro-title --to common
 
+# Duplicate a clip cleanly for A/B variations (copies code, shaders & optional .studio presets)
+node "<skill-dir>/scripts/studio-cli.mjs" clip duplicate project/cyber-ep12/intro-title --id intro-title-v2 --name "Intro Title V2"
+
 # Delete a clip
 node "<skill-dir>/scripts/studio-cli.mjs" clip delete project/cyber-ep12/old-draft
 ```

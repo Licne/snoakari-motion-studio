@@ -10,7 +10,7 @@ license: AGPL-3.0
 metadata:
   author: Licne
   repository: https://github.com/Licne/snoakari-motion-studio
-  version: "1.3.0"
+  version: "1.4.0"
 ---
 
 # SnoAkari Motion Studio Skill
@@ -54,8 +54,9 @@ node "<skill-dir>/scripts/studio-cli.mjs" resources [--project <proj-id>]
   node "<skill-dir>/scripts/studio-cli.mjs" upload "<local-file>" [--project <proj-id>|common]
   ```
   Use the returned `ref` (`asset://project/...` or `asset://common/...`) directly as a parameter default or media asset.
-- Editing an existing clip? Check user-tweaked params first:
+- Editing an existing clip or debugging a frame the user paused on? Inspect live playhead, params & runtime/WebGL errors in one shot:
   ```bash
+  node "<skill-dir>/scripts/studio-cli.mjs" live
   node "<skill-dir>/scripts/studio-cli.mjs" state --clip <scopeKey>
   ```
 - **Only when the user asks to organize projects, move clips, promote resources, or export/import `.zip` packs**: read [project-ops.md](./references/project-ops.md).
@@ -82,15 +83,27 @@ Write purely inside the clip directory (`index.ts` + optional helper `.ts` / `.g
 
 ---
 
-## Step 4: Pre-Delivery Gate
+## Step 4: Pre-Delivery Gate (Lint + Visual Self-Check)
 
-Run the static linter on the clip folder before replying:
+1. Run the static linter on the clip folder:
+   ```bash
+   node "<skill-dir>/scripts/lint-scene.mjs" "<clip-dir-path>"
+   ```
+2. **Visual Self-Check (Recommended whenever a Studio browser tab is connected)**: Render a non-destructive 6-frame contact sheet PNG (or single frame via `--single playhead`) and inspect `imagePath` to verify layout balance, typography clipping, alpha edges, and non-blank `nonEmptyPct`:
+   ```bash
+   node "<skill-dir>/scripts/studio-cli.mjs" snapshot <scopeKey>
+   # Or inspect specific seconds / single frame:
+   node "<skill-dir>/scripts/studio-cli.mjs" snapshot <scopeKey> --times 0.4,1.5,3.0,4.5
+   node "<skill-dir>/scripts/studio-cli.mjs" snapshot <scopeKey> --single playhead
+   ```
+   *(If `no_studio_client: true`, simply skip visual capture and share the preview URL.)*
+3. **Optional CLI Export**: When the user asks you to render the final file directly (`mp4`, `webm`, `prores-mov`, `gif`, `png-still`, `png-sequence`, `wav`):
+   ```bash
+   node "<skill-dir>/scripts/studio-cli.mjs" render <scopeKey> --format mp4
+   ```
 
-```bash
-node "<skill-dir>/scripts/lint-scene.mjs" "<clip-dir-path>"
-```
-
-Confirm:
+Confirm before replying:
 - [ ] `lint-scene.mjs` reports **0 errors**.
+- [ ] Visual contact sheet (when Studio is open) shows **0 runtime diagnostics**, non-blank frames, clean alpha edges, and crisp framing.
 - [ ] All static resources use `asset://...` refs (no giant Base64 blobs or raw relative paths).
 - [ ] Share the live preview link (`http://127.0.0.1:5173/?scene=<scopeKey>`) so the user can review immediately via HMR.

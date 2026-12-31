@@ -11,6 +11,7 @@ import { ProjectStore, type CreateProjectInput, type UpdateProjectPatch } from '
 import {
   createClip,
   deleteClip,
+  duplicateClip,
   moveClip,
   promoteProjectAssetToCommon,
   scanScenes
@@ -20,6 +21,7 @@ import { PresetAndStateStore, type PresetEntry, type SceneMemory } from './prese
 import { exportModularPack, importModularPack, type PackExportOptions } from './packs.js';
 import { FfmpegManager, type FfmpegInstallMethod } from './ffmpeg.js';
 import { ExportJobManager, revealPathInOsExplorer, type ExportFormat } from './exports.js';
+import { AgentBridgeManager } from './agent.js';
 
 const paths = resolveWorkspacePaths();
 const projectStore = new ProjectStore(paths);
@@ -45,6 +47,7 @@ const ffmpegManager = new FfmpegManager(paths, presetStore, () => {
   broadcastWorkspaceEvent('workspace-changed', { reason: 'capabilities-changed' });
 });
 const exportManager = new ExportJobManager(paths, ffmpegManager);
+const agentBridge = new AgentBridgeManager(paths);
 
 const watcher = chokidar.watch([paths.commonClips, paths.projects], {
   ignoreInitial: true,
@@ -94,8 +97,118 @@ app.get('/api/health', c => {
     projectsCount: projects.length,
     scenesCount: clips.length,
     clipsCount: clips.length,
+    connectedClients: sseClients.size,
+    diagnosticsCount: agentBridge.getDiagnosticsCount(),
     capabilities: exportManager.getCapabilities()
   });
+});
+
+// ---------------------------------------------------------------------------
+// Live Studio Telemetry & Agent Visual Self-Check / Render RPC Bridge
+// ---------------------------------------------------------------------------
+app.get('/api/telemetry', c => {
+  return c.json({ telemetry: agentBridge.getTelemetry(sseClients.size) });
+});
+
+app.post('/api/telemetry', async c => {
+  try {
+    const body = (await c.req.json()) as Record<string, unknown>;
+    agentBridge.updateTelemetry(body || {});
+    return c.json({ ok: true });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post('/api/agent/snapshot', async c => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const timeoutMs = Math.min(120_000, Math.max(5_000, Number(body.timeoutMs) || 35_000));
+    const result = await agentBridge.dispatchCommand({
+      action: 'snapshot',
+      payload: body,
+      timeoutMs,
+      getConnectedClients: () => sseClients.size,
+      broadcast: broadcastWorkspaceEvent
+    });
+    return c.json({ ok: true, ...result });
+  } catch (err) {
+    const code = err instanceof Error && 'code' in err ? String((err as { code?: string }).code) : undefined;
+    return c.json(
+      {
+        ok: false,
+        no_studio_client: code === 'NO_STUDIO_CLIENT',
+        error: err instanceof Error ? err.message : String(err)
+      },
+      code === 'NO_STUDIO_CLIENT' ? 503 : 500
+    );
+  }
+});
+
+app.post('/api/agent/export', async c => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const timeoutMs = Math.min(600_000, Math.max(10_000, Number(body.timeoutMs) || 240_000));
+    const result = await agentBridge.dispatchCommand({
+      action: 'export',
+      payload: body,
+      timeoutMs,
+      getConnectedClients: () => sseClients.size,
+      broadcast: broadcastWorkspaceEvent
+    });
+    return c.json({ ok: true, ...result });
+  } catch (err) {
+    const code = err instanceof Error && 'code' in err ? String((err as { code?: string }).code) : undefined;
+    return c.json(
+      {
+        ok: false,
+        no_studio_client: code === 'NO_STUDIO_CLIENT',
+        error: err instanceof Error ? err.message : String(err)
+      },
+      code === 'NO_STUDIO_CLIENT' ? 503 : 500
+    );
+  }
+});
+
+app.post('/api/agent/commands/:reqId/claim', c => {
+  const claimed = agentBridge.claimCommand(c.req.param('reqId'));
+  return c.json({ claimed });
+});
+
+app.post('/api/agent/commands/:reqId/result', async c => {
+  try {
+    const reqId = c.req.param('reqId');
+    const contentType = c.req.header('content-type') || '';
+    if (contentType.includes('multipart/form-data')) {
+      const form = await c.req.formData();
+      const rawMeta = String(form.get('meta') || '{}');
+      const parsed = JSON.parse(rawMeta) as { ok?: boolean; data?: Record<string, unknown>; error?: string };
+      const imageFile = form.get('image');
+      let imageBytes: Buffer | undefined;
+      let imageFileName: string | undefined;
+      if (imageFile instanceof File) {
+        imageBytes = Buffer.from(await imageFile.arrayBuffer());
+        imageFileName = imageFile.name || undefined;
+      }
+      const matched = agentBridge.completeCommand(reqId, {
+        ok: parsed.ok !== false,
+        data: parsed.data,
+        error: parsed.error,
+        imageBytes,
+        imageFileName
+      });
+      return c.json({ ok: matched });
+    }
+    const body = (await c.req.json()) as { ok?: boolean; data?: Record<string, unknown>; error?: string };
+    const matched = agentBridge.completeCommand(reqId, {
+      ok: body?.ok !== false,
+      data: body?.data,
+      error: body?.error
+    });
+    return c.json({ ok: matched });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
 });
 
 app.get('/api/capabilities', c => {
@@ -274,6 +387,31 @@ app.post('/api/clips/move', async c => {
       to: result.entry.scopeKey
     });
     return c.json(result);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post('/api/clips/duplicate', async c => {
+  try {
+    const body = (await c.req.json()) as {
+      scopeKey: string;
+      newId?: string;
+      newName?: string;
+      includePresets?: boolean;
+    };
+    if (!body?.scopeKey) return c.json({ error: 'Missing scopeKey' }, 400);
+    const entry = duplicateClip(paths, presetStore, body.scopeKey, {
+      newId: body.newId,
+      newName: body.newName,
+      includePresets: body.includePresets
+    });
+    broadcastWorkspaceEvent('workspace-changed', {
+      reason: 'clip-duplicated',
+      from: body.scopeKey,
+      to: entry.scopeKey
+    });
+    return c.json({ clip: entry, scene: entry }, 201);
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
   }
@@ -738,6 +876,7 @@ app.post('/api/exports/start', async c => {
       height?: number;
       fps?: number;
       hasAudio?: boolean;
+      transparent?: boolean;
     };
     const result = await exportManager.startJob(body);
     return c.json(result);
@@ -813,6 +952,7 @@ const server = serve({
 console.log(`[SnoAkari Server] http://127.0.0.1:${port}  (workspace: ${paths.root})`);
 
 async function gracefulExit() {
+  agentBridge.cancelAll();
   await watcher.close().catch(() => {});
   await exportManager.abortAll();
   server.close();

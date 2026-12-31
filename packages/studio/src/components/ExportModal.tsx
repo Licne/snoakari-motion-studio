@@ -1,16 +1,19 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import {
+  Camera,
   Download,
   FileAudio,
   FolderOpen,
   History,
   Images,
+  Layers,
   Square,
   Trash2,
   Video
 } from 'lucide-react';
 import type {
+  BatchExportItem,
   ExportFps,
   ExportQualityPreset,
   ExportScale,
@@ -18,7 +21,7 @@ import type {
   Mp4Codec,
   WebmCodec
 } from '@snoakari/core';
-import { I18N, formatBytes } from '../i18n/index.js';
+import { I18N, formatBytes, tLabel } from '../i18n/index.js';
 import { studioEngine } from '../engine/controller.js';
 import { findLoadedClip, useStudioStore } from '../store/useStudioStore.js';
 import { StudioSelect } from './StudioSelect.js';
@@ -30,6 +33,8 @@ export const ExportModal: React.FC = () => {
   const lang = useStudioStore(s => s.lang);
   const scenes = useStudioStore(s => s.scenes);
   const activeKey = useStudioStore(s => s.activeKey);
+  const activeProjectFilter = useStudioStore(s => s.activeProjectFilter);
+  const presetsByScene = useStudioStore(s => s.presetsByScene);
   const bgMode = useStudioStore(s => s.bgMode);
   const backdrop = useStudioStore(s => s.backdrop);
   const logicalW = useStudioStore(s => s.logicalW);
@@ -63,15 +68,76 @@ export const ExportModal: React.FC = () => {
   const exportHistory = useStudioStore(s => s.exportHistory);
   const isExporting = useStudioStore(s => s.isExporting);
   const exportProgress = useStudioStore(s => s.exportProgress);
+  const batchExportProgress = useStudioStore(s => s.batchExportProgress);
   const lastExport = useStudioStore(s => s.lastExport);
   const startExport = useStudioStore(s => s.startExport);
+  const exportStillPng = useStudioStore(s => s.exportStillPng);
+  const startBatchExport = useStudioStore(s => s.startBatchExport);
   const cancelExport = useStudioStore(s => s.cancelExport);
   const revealLastExport = useStudioStore(s => s.revealLastExport);
   const revealExportPath = useStudioStore(s => s.revealExportPath);
   const deleteExportItem = useStudioStore(s => s.deleteExportItem);
 
+  const [batchMode, setBatchMode] = useState<'presets' | 'clips'>('presets');
+  const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
+
   const t = I18N[lang];
-  const activeSpec = findLoadedClip(scenes, activeKey)?.spec ?? null;
+  const activeRec = findLoadedClip(scenes, activeKey);
+  const activeSpec = activeRec?.spec ?? null;
+  const activePresets = useMemo(
+    () => (activeKey ? presetsByScene[activeKey] || [] : []),
+    [activeKey, presetsByScene]
+  );
+
+  const batchCandidates = useMemo<BatchExportItem[]>(() => {
+    if (batchMode === 'presets') {
+      if (!activeRec) return [];
+      const list: BatchExportItem[] = [
+        {
+          id: '__current__',
+          label: t.batchCurrentParams,
+          scopeKey: activeRec.info.scopeKey,
+          fileNameSuffix: 'current'
+        }
+      ];
+      for (const p of activePresets) {
+        list.push({
+          id: `preset:${p.name}`,
+          label: p.name,
+          scopeKey: activeRec.info.scopeKey,
+          presetName: p.name,
+          fileNameSuffix: p.name
+        });
+      }
+      return list;
+    }
+
+    const scoped =
+      activeProjectFilter === '__all__'
+        ? scenes
+        : activeProjectFilter === '__common__'
+          ? scenes.filter(s => s.info.projectId === null)
+          : scenes.filter(s => s.info.projectId === activeProjectFilter);
+    return scoped.map(({ info, spec }) => ({
+      id: `clip:${info.scopeKey}`,
+      label: tLabel(spec.meta.name, lang) || info.id,
+      scopeKey: info.scopeKey
+    }));
+  }, [batchMode, activeRec, activePresets, activeProjectFilter, scenes, lang, t.batchCurrentParams]);
+
+  useEffect(() => {
+    if (open) {
+      if (batchMode === 'presets' && activePresets.length > 0) {
+        setSelectedBatchIds(activePresets.map(p => `preset:${p.name}`));
+      } else {
+        setSelectedBatchIds(batchCandidates.map(c => c.id));
+      }
+    }
+  }, [open, batchMode, activeKey, activePresets.length, batchCandidates.length]);
+
+  const toggleBatchId = (id: string) => {
+    setSelectedBatchIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  };
   const hasSceneAudio =
     typeof activeSpec?.scheduleAudio === 'function' || typeof activeSpec?.scheduleAudioWindow === 'function';
   const hasBackdropBaked = Boolean(backdrop.enabled && backdrop.source && backdrop.includeInExport);
@@ -91,11 +157,15 @@ export const ExportModal: React.FC = () => {
     if (capabilities.proresSupported) {
       list.push({ value: 'prores-mov', label: 'ProRes 4444' });
     }
+    if (capabilities.ffmpegAvailable) {
+      list.push({ value: 'gif', label: 'GIF' });
+    }
     return list;
-  }, [bgMode, capabilities.proresSupported]);
+  }, [bgMode, capabilities.proresSupported, capabilities.ffmpegAvailable]);
 
   const fpsOptions = useMemo(
     () => [
+      { value: '15', label: '15 fps' },
       { value: '24', label: '24 fps' },
       { value: '25', label: '25 fps' },
       { value: '30', label: '30 fps' },
@@ -139,25 +209,35 @@ export const ExportModal: React.FC = () => {
   const primaryFormatLabel = (() => {
     if (exportContainer === 'mp4') return `MP4 (${mp4Codec === 'hevc' ? 'H.265' : 'H.264'})`;
     if (exportContainer === 'prores-mov') return 'ProRes 4444 (.mov)';
+    if (exportContainer === 'gif') return bgMode === 'checker' ? 'GIF Alpha (.gif)' : 'GIF (.gif)';
     return bgMode === 'checker' ? `WebM ${t.bgModeLabels.checker}` : `WebM (${t.bgModeLabels[bgMode]})`;
   })();
 
-  const primarySpecText = `${outW}×${outH} · ${exportFps}fps`;
+  const effectiveExportFps = exportContainer === 'gif' ? Math.min(30, exportFps) : exportFps;
+  const primarySpecText = `${outW}×${outH} · ${effectiveExportFps}fps`;
   const pct =
     exportProgress && exportProgress.totalFrames > 0
       ? Math.min(100, Math.round((exportProgress.currentFrame / exportProgress.totalFrames) * 100))
       : 0;
+  const selectedBatchItems = batchCandidates.filter(c => selectedBatchIds.includes(c.id));
 
   return (
     <ModalShell open={open} onOpenChange={setOpen} title={t.exportTitle} maxWidthClass="max-w-lg">
       <Tabs.Root defaultValue="render" className="flex flex-col gap-3">
-        <Tabs.List className="grid grid-cols-2 gap-1 rounded-lg border border-[#252832] bg-[#0c0d10] p-1">
+        <Tabs.List className="grid grid-cols-3 gap-1 rounded-lg border border-[#252832] bg-[#0c0d10] p-1">
           <Tabs.Trigger
             value="render"
             className="flex h-7 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-[#8b90a0] transition hover:text-white data-[state=active]:bg-[#1e212b] data-[state=active]:text-white"
           >
             <Video className="h-3.5 w-3.5" />
             <span>{t.exportTabRender}</span>
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="batch"
+            className="flex h-7 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-[#8b90a0] transition hover:text-white data-[state=active]:bg-[#1e212b] data-[state=active]:text-white"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span>{t.exportTabBatch}</span>
           </Tabs.Trigger>
           <Tabs.Trigger
             value="history"
@@ -203,6 +283,12 @@ export const ExportModal: React.FC = () => {
             </div>
           )}
 
+          {exportContainer === 'gif' && (
+            <div className="rounded-lg border border-indigo-400/25 bg-indigo-500/10 px-3 py-2 text-xs leading-relaxed text-indigo-200">
+              {t.gifFormatHint}
+            </div>
+          )}
+
           {hasBackdropBaked && (
             <div className="rounded-lg border border-emerald-400/25 bg-emerald-400/10 px-3 py-2 text-xs leading-relaxed text-emerald-200">
               {t.exportBackdropBakedHint}
@@ -226,7 +312,7 @@ export const ExportModal: React.FC = () => {
               <StudioSelect
                 value={exportQuality}
                 options={qualityOptions}
-                disabled={isExporting || exportContainer === 'prores-mov'}
+                disabled={isExporting || exportContainer === 'prores-mov' || exportContainer === 'gif'}
                 compact
                 onChange={v => setExportQuality(v as ExportQualityPreset)}
               />
@@ -244,7 +330,7 @@ export const ExportModal: React.FC = () => {
           </div>
 
           {/* Codec */}
-          {exportContainer !== 'prores-mov' && (
+          {exportContainer !== 'prores-mov' && exportContainer !== 'gif' && (
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-[#8b90a0]">{t.codecLabel}</span>
               <div className="w-60">
@@ -394,24 +480,33 @@ export const ExportModal: React.FC = () => {
           )}
 
           {/* Secondary Export Buttons */}
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              disabled={!activeSpec || isExporting}
+              onClick={() => void exportStillPng()}
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#252832] bg-[#17191f] px-2 text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white disabled:opacity-40"
+            >
+              <Camera className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t.exportStillPng}</span>
+            </button>
             <button
               type="button"
               disabled={!activeSpec || isExporting}
               onClick={() => void startExport('png-sequence')}
-              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#252832] bg-[#17191f] text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white disabled:opacity-40"
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#252832] bg-[#17191f] px-2 text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white disabled:opacity-40"
             >
-              <Images className="h-3.5 w-3.5" />
-              <span>{t.exportPngSeq(exportFps)}</span>
+              <Images className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t.exportPngSeq(exportFps)}</span>
             </button>
             <button
               type="button"
               disabled={!activeSpec || !hasAudio || isExporting}
               onClick={() => void startExport('wav')}
-              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#252832] bg-[#17191f] text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white disabled:opacity-40"
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#252832] bg-[#17191f] px-2 text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white disabled:opacity-40"
             >
-              <FileAudio className="h-3.5 w-3.5" />
-              <span>{t.exportWav}</span>
+              <FileAudio className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t.exportWav}</span>
             </button>
           </div>
 
@@ -448,6 +543,145 @@ export const ExportModal: React.FC = () => {
               >
                 <span>{t.ffmpegOpenSettingsBtn}</span>
               </button>
+            </div>
+          )}
+        </Tabs.Content>
+
+        <Tabs.Content value="batch" className="flex flex-col gap-3 outline-none">
+          {/* Batch Mode Switch */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-[#252832] bg-[#0c0d10] p-0.5">
+              <button
+                type="button"
+                disabled={isExporting}
+                onClick={() => setBatchMode('presets')}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  batchMode === 'presets' ? 'bg-[#6366f1]/22 text-[#c7d2fe]' : 'text-[#8b90a0] hover:text-white'
+                }`}
+              >
+                {t.batchModePresets}
+              </button>
+              <button
+                type="button"
+                disabled={isExporting}
+                onClick={() => setBatchMode('clips')}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  batchMode === 'clips' ? 'bg-[#6366f1]/22 text-[#c7d2fe]' : 'text-[#8b90a0] hover:text-white'
+                }`}
+              >
+                {t.batchModeClips}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                type="button"
+                disabled={isExporting}
+                onClick={() => setSelectedBatchIds(batchCandidates.map(c => c.id))}
+                className="text-[#818cf8] hover:underline disabled:opacity-40"
+              >
+                {t.batchSelectAll}
+              </button>
+              <button
+                type="button"
+                disabled={isExporting}
+                onClick={() => setSelectedBatchIds([])}
+                className="text-[#8b90a0] hover:text-white disabled:opacity-40"
+              >
+                {t.batchSelectNone}
+              </button>
+            </div>
+          </div>
+
+          {/* Checklist */}
+          <div className="flex max-h-52 flex-col gap-1 overflow-y-auto rounded-lg border border-[#252832] bg-[#0e1014] p-2">
+            {batchMode === 'presets' && activePresets.length === 0 ? (
+              <div className="py-5 text-center text-xs text-[#7a8094]">{t.batchEmptyPresets}</div>
+            ) : batchCandidates.length === 0 ? (
+              <div className="py-5 text-center text-xs text-[#7a8094]">{t.batchEmptyClips}</div>
+            ) : (
+              batchCandidates.map(item => {
+                const checked = selectedBatchIds.includes(item.id);
+                return (
+                  <label
+                    key={item.id}
+                    className={`flex cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs transition ${
+                      checked
+                        ? 'border-[#6366f1]/45 bg-[#6366f1]/12 text-[#eceef4]'
+                        : 'border-transparent bg-[#15171e] text-[#9ea3b4] hover:border-[#2a2e3a]'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={isExporting}
+                        onChange={() => toggleBatchId(item.id)}
+                        className="accent-[#6366f1]"
+                      />
+                      <span className="truncate font-medium">{item.label}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[0.6875rem] text-[#7a8094]">
+                      {item.presetName ? 'Preset' : item.scopeKey}
+                    </span>
+                  </label>
+                );
+              })
+            )}
+          </div>
+
+          {/* Batch Format Summary */}
+          <div className="flex items-center justify-between rounded-lg border border-[#252832] bg-[#15171e] px-3 py-2 text-xs text-[#9ea3b4]">
+            <span>{t.formatLabel}</span>
+            <span className="font-mono text-[#c7d2fe]">
+              {primaryFormatLabel} · {primarySpecText}
+            </span>
+          </div>
+
+          {/* Batch Action or Progress */}
+          {!isExporting ? (
+            <button
+              type="button"
+              disabled={selectedBatchItems.length === 0}
+              onClick={() => void startBatchExport(selectedBatchItems, exportContainer)}
+              className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-[#6366f1] text-xs font-semibold text-white shadow transition hover:bg-[#5254e8] disabled:opacity-45"
+            >
+              <Layers className="h-4 w-4" />
+              <span>{t.batchStartBtn(selectedBatchItems.length, primaryFormatLabel)}</span>
+            </button>
+          ) : (
+            <div className="flex flex-col gap-2 rounded-lg border border-[#6366f1]/40 bg-[#17191f] p-3">
+              {batchExportProgress && (
+                <div className="truncate text-xs font-medium text-[#e2e6f5]">
+                  {t.batchProgressLabel(
+                    batchExportProgress.currentIndex,
+                    batchExportProgress.totalJobs,
+                    batchExportProgress.currentLabel
+                  )}
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="tabular-nums font-mono font-bold text-[#a5b4fc]">{pct}%</span>
+                <span className="tabular-nums flex-1 text-right font-mono text-xs text-[#8b90a0]">
+                  {exportProgress && exportProgress.fps > 0
+                    ? `${exportProgress.fps.toFixed(1)} fps · ETA ${exportProgress.etaSec.toFixed(1)}s`
+                    : exportProgress?.phase ?? ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={cancelExport}
+                  className="inline-flex h-6 items-center gap-1 rounded border border-red-500/40 bg-red-500/15 px-2 text-xs text-red-200 hover:bg-red-500/30"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                  <span>{t.cancelExport}</span>
+                </button>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#0c0d10]">
+                <div
+                  className="h-full bg-gradient-to-r from-[#6366f1] to-[#a5b4fc] transition-[width] duration-100"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
             </div>
           )}
         </Tabs.Content>

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   ChevronLeft,
   ChevronRight,
   Grid3x3,
@@ -11,7 +12,7 @@ import {
   ZoomIn,
   ZoomOut
 } from 'lucide-react';
-import type { BgMode, PreviewQuality } from '@snoakari/core';
+import type { BgMode, PlaybackRate, PreviewQuality } from '@snoakari/core';
 import { I18N, tLabel } from '../i18n/index.js';
 import { studioEngine } from '../engine/controller.js';
 import { findLoadedClip, useStudioStore } from '../store/useStudioStore.js';
@@ -31,6 +32,8 @@ const QUALITY_CHIPS: Array<{ id: PreviewQuality; label?: string; key?: 'qualAuto
   { id: 'half', label: '50%' },
   { id: 'full', label: '100%' }
 ];
+
+const PLAYBACK_RATES: PlaybackRate[] = [0.25, 0.5, 1, 1.5, 2];
 
 function formatTimecode(sec: number): string {
   const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
@@ -62,6 +65,14 @@ export const StageArea: React.FC = () => {
   const setDuration = useStudioStore(s => s.setDuration);
   const loop = useStudioStore(s => s.loop);
   const toggleLoop = useStudioStore(s => s.toggleLoop);
+  const playbackRate = useStudioStore(s => s.playbackRate);
+  const setPlaybackRate = useStudioStore(s => s.setPlaybackRate);
+  const exportRangeEnabled = useStudioStore(s => s.exportRangeEnabled);
+  const exportRangeStart = useStudioStore(s => s.exportRangeStart);
+  const exportRangeEnd = useStudioStore(s => s.exportRangeEnd);
+  const setExportRangeEnabled = useStudioStore(s => s.setExportRangeEnabled);
+  const setExportRange = useStudioStore(s => s.setExportRange);
+  const exportStillPng = useStudioStore(s => s.exportStillPng);
   const playing = useStudioStore(s => s.playing);
   const exportFps = useStudioStore(s => s.exportFps);
   const scenes = useStudioStore(s => s.scenes);
@@ -167,6 +178,31 @@ export const StageArea: React.FC = () => {
     setStageGuides(stageGuides === 'none' ? 'safe' : stageGuides === 'safe' ? 'thirds' : 'none');
   };
 
+  const cyclePlaybackRate = () => {
+    const idx = PLAYBACK_RATES.indexOf(playbackRate);
+    const next = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length];
+    setPlaybackRate(next);
+  };
+
+  const handleSetIn = () => {
+    const cur = studioEngine.getCurrentTime();
+    const end = exportRangeEnd > cur + 0.1 ? exportRangeEnd : duration;
+    setExportRange(cur, end);
+    setExportRangeEnabled(true);
+    if (!loop) toggleLoop();
+  };
+
+  const handleSetOut = () => {
+    const cur = studioEngine.getCurrentTime();
+    const start = exportRangeStart < cur - 0.1 ? exportRangeStart : 0;
+    setExportRange(start, cur);
+    setExportRangeEnabled(true);
+    if (!loop) toggleLoop();
+  };
+
+  const rangeStartPct = duration > 0 ? Math.min(100, Math.max(0, (exportRangeStart / duration) * 100)) : 0;
+  const rangeEndPct = duration > 0 ? Math.min(100, Math.max(rangeStartPct, (exportRangeEnd / duration) * 100)) : 100;
+
   const handleViewportWheel = (e: React.WheelEvent) => {
     if (!e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
@@ -247,6 +283,18 @@ export const StageArea: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Quick Single-Frame Still PNG */}
+          <button
+            type="button"
+            disabled={!activeSpec || isExporting}
+            onClick={() => void exportStillPng()}
+            title={t.stillPngTip}
+            className="inline-flex h-6 items-center gap-1 rounded-md border border-[#252832] bg-[#17191f] px-2 text-xs text-[#9ea3b4] transition hover:border-[#3c4152] hover:text-white disabled:opacity-40"
+          >
+            <Camera className="h-3 w-3" />
+            <span className="hidden lg:inline">{t.stillPngBtn}</span>
+          </button>
+
           {/* Guides Toggle */}
           <button
             type="button"
@@ -410,10 +458,10 @@ export const StageArea: React.FC = () => {
       {/* Clean Playback Bar */}
       <div
         data-obs-hide="true"
-        className="flex shrink-0 items-center gap-2 border-t border-[#252832] bg-[#111216] px-3 py-2 select-none"
+        className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-[#252832] bg-[#111216] px-3 py-2 select-none"
       >
         {/* Transport Controls */}
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 flex-wrap items-center gap-1">
           <button
             type="button"
             disabled={isExporting}
@@ -466,15 +514,79 @@ export const StageArea: React.FC = () => {
           >
             <Repeat className="h-3.5 w-3.5" />
           </button>
+
+          {/* Playback Speed */}
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={cyclePlaybackRate}
+            title={t.speedTip}
+            className={`tabular-nums inline-flex h-7 min-w-[2.5rem] items-center justify-center rounded-md border px-1.5 font-mono text-[0.6875rem] font-medium transition disabled:opacity-45 ${
+              playbackRate !== 1
+                ? 'border-amber-400/50 bg-amber-400/15 text-amber-200'
+                : 'border-[#252832] bg-[#17191f] text-[#9ea3b4] hover:border-[#3c4152] hover:text-white'
+            }`}
+          >
+            {playbackRate}x
+          </button>
+
+          {/* A-B In/Out Range Loop */}
+          <div className="inline-flex items-center rounded-md border border-[#252832] bg-[#17191f] p-0.5">
+            <button
+              type="button"
+              disabled={isExporting}
+              onClick={handleSetIn}
+              title={t.rangeInBtn}
+              className="inline-flex h-5 items-center justify-center rounded px-1.5 font-mono text-[0.6875rem] font-semibold text-[#9ea3b4] transition hover:bg-[#252832] hover:text-white disabled:opacity-45"
+            >
+              I
+            </button>
+            <button
+              type="button"
+              disabled={isExporting}
+              onClick={handleSetOut}
+              title={t.rangeOutBtn}
+              className="inline-flex h-5 items-center justify-center rounded px-1.5 font-mono text-[0.6875rem] font-semibold text-[#9ea3b4] transition hover:bg-[#252832] hover:text-white disabled:opacity-45"
+            >
+              O
+            </button>
+            <button
+              type="button"
+              disabled={isExporting}
+              onClick={() => {
+                const next = !exportRangeEnabled;
+                setExportRangeEnabled(next);
+                if (next && !loop) toggleLoop();
+              }}
+              title={exportRangeEnabled ? t.rangeClearTip : t.rangeLoopBtn}
+              className={`inline-flex h-5 items-center justify-center rounded px-1.5 font-mono text-[0.6875rem] font-semibold transition disabled:opacity-45 ${
+                exportRangeEnabled
+                  ? 'bg-[#6366f1]/28 text-[#c7d2fe]'
+                  : 'text-[#7a8094] hover:text-white'
+              }`}
+            >
+              A-B
+            </button>
+          </div>
         </div>
 
         {/* Scrubber + Optional Sequence Shot Strip */}
-        <div className="flex min-w-0 flex-1 flex-col gap-1 px-1">
+        <div className="flex min-w-[10rem] flex-1 flex-col gap-1 px-1">
           <div className="flex items-center justify-between gap-2 text-xs text-[#8b90a0]">
             <div className="flex items-center gap-2">
               <span ref={timeReadoutRef} className="tabular-nums font-mono text-[#d6d9e4]">
                 0.00s / {duration.toFixed(2)}s
               </span>
+              {exportRangeEnabled && (
+                <button
+                  type="button"
+                  onClick={() => setExportRangeEnabled(false)}
+                  title={t.rangeClearTip}
+                  className="tabular-nums rounded border border-[#6366f1]/40 bg-[#6366f1]/15 px-1.5 py-0.2 font-mono text-[0.6875rem] text-[#c7d2fe] hover:bg-[#6366f1]/28"
+                >
+                  A-B {exportRangeStart.toFixed(2)}–{exportRangeEnd.toFixed(2)}s ×
+                </button>
+              )}
               <span ref={renderMsRef} className="tabular-nums hidden font-mono text-[0.6875rem] text-[#696f82] sm:inline" />
             </div>
 
@@ -517,34 +629,46 @@ export const StageArea: React.FC = () => {
             </div>
           )}
 
-          <input
-            ref={sliderRef}
-            type="range"
-            className="studio-range"
-            min={0}
-            max={duration.toFixed(2)}
-            step={0.01}
-            defaultValue={0}
-            disabled={isExporting}
-            onPointerDown={() => {
-              if (!isScrubbingRef.current) {
-                resumeAfterScrubRef.current = studioEngine.isPlaying();
-                isScrubbingRef.current = true;
-              }
-            }}
-            onChange={e => {
-              studioEngine.pause();
-              studioEngine.seekTo(parseFloat(e.target.value));
-            }}
-            onPointerUp={() => {
-              const shouldResume = resumeAfterScrubRef.current;
-              resumeAfterScrubRef.current = false;
-              isScrubbingRef.current = false;
-              if (shouldResume && studioEngine.getCurrentTime() < duration - 0.02) {
-                studioEngine.resume();
-              }
-            }}
-          />
+          <div className="relative flex items-center">
+            {exportRangeEnabled && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 h-1.5 -translate-y-1/2 rounded-full bg-[#6366f1]/55"
+                style={{
+                  left: `${rangeStartPct}%`,
+                  width: `${Math.max(1, rangeEndPct - rangeStartPct)}%`
+                }}
+              />
+            )}
+            <input
+              ref={sliderRef}
+              type="range"
+              className="studio-range relative z-10"
+              min={0}
+              max={duration.toFixed(2)}
+              step={0.01}
+              defaultValue={0}
+              disabled={isExporting}
+              onPointerDown={() => {
+                if (!isScrubbingRef.current) {
+                  resumeAfterScrubRef.current = studioEngine.isPlaying();
+                  isScrubbingRef.current = true;
+                }
+              }}
+              onChange={e => {
+                studioEngine.pause();
+                studioEngine.seekTo(parseFloat(e.target.value));
+              }}
+              onPointerUp={() => {
+                const shouldResume = resumeAfterScrubRef.current;
+                resumeAfterScrubRef.current = false;
+                isScrubbingRef.current = false;
+                if (shouldResume && studioEngine.getCurrentTime() < duration - 0.02) {
+                  studioEngine.resume();
+                }
+              }}
+            />
+          </div>
         </div>
 
         {/* Duration Input */}

@@ -10,6 +10,7 @@ import {
   type FfmpegInstallMethod,
   type FfmpegInstallState,
   type GlobalPrefs,
+  type LiveTelemetrySnapshot,
   type PackExportOptions,
   type PackExportResult,
   type PackImportResult,
@@ -130,6 +131,20 @@ export class HttpStudioBridge implements StudioBridge {
         body: JSON.stringify({ scopeKey, targetProjectId })
       })
     );
+  }
+
+  async duplicateClip(
+    scopeKey: string,
+    opts?: { newId?: string; newName?: string; includePresets?: boolean }
+  ): Promise<SceneEntryInfo> {
+    const data = await checkJson<{ clip: SceneEntryInfo }>(
+      await fetch(`${this.apiBase}/clips/duplicate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scopeKey, ...(opts || {}) })
+      })
+    );
+    return data.clip;
   }
 
   async deleteClip(scopeKey: string): Promise<void> {
@@ -426,6 +441,51 @@ export class HttpStudioBridge implements StudioBridge {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: targetPath })
+      })
+    );
+  }
+
+  async reportTelemetry(snapshot: Omit<LiveTelemetrySnapshot, 'connected' | 'updatedAt'>): Promise<void> {
+    await fetch(`${this.apiBase}/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(snapshot)
+    }).catch(() => {});
+  }
+
+  async claimAgentCommand(reqId: string): Promise<boolean> {
+    const data = await checkJson<{ claimed: boolean }>(
+      await fetch(`${this.apiBase}/agent/commands/${encodeURIComponent(reqId)}/claim`, { method: 'POST' })
+    );
+    return Boolean(data.claimed);
+  }
+
+  async submitAgentCommandResult(
+    reqId: string,
+    payload: {
+      ok: boolean;
+      data?: Record<string, unknown>;
+      error?: string;
+      imageBlob?: Blob;
+      imageFileName?: string;
+    }
+  ): Promise<void> {
+    const url = `${this.apiBase}/agent/commands/${encodeURIComponent(reqId)}/result`;
+    if (payload.imageBlob) {
+      const form = new FormData();
+      form.append(
+        'meta',
+        JSON.stringify({ ok: payload.ok, data: payload.data, error: payload.error })
+      );
+      form.append('image', payload.imageBlob, payload.imageFileName || 'snapshot.png');
+      await checkJson(await fetch(url, { method: 'POST', body: form }));
+      return;
+    }
+    await checkJson(
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ok: payload.ok, data: payload.data, error: payload.error })
       })
     );
   }

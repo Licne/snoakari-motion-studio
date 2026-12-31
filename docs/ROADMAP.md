@@ -47,11 +47,10 @@
 - [x] **现代前端工作台重构**：引入 Tailwind CSS v4 + Radix UI + Lucide，拆分 Zustand Store，实现可拖拽改宽/折叠的左侧「项目 / 片段 / 双层资源库」面板（支持资源拖拽绑定参数与底片）、画布缩放/平移/参考线、独立导出弹窗、参数分组与撤销重做、`Ctrl+K` 快速切换、底部持久化 AI 报错诊断栏（一键复制上下文给 AI），并同步升级 `studio-cli` 与分层 Skill。
 
 ### V2.3 · 可选本机 FFmpeg 后端与分段缓存拼接
-- 探测本机（或后续桌面 Sidecar）FFmpeg：
-  - 一键直出 **ProRes 4444 (.mov 透明)** 与高规格 MP4 (H.264/HEVC)；
-  - 超长片按 Shot 分段编码 + 哈希缓存 + `ffmpeg -f concat -c copy` 增量重渲无损秒合；
-  - 非常规编码视频自动生成轻代理（Proxy）供流畅预览。
+- [x] 探测本机（或一键下载工作区便携版）FFmpeg，免重启即时解锁 **ProRes 4444 (.mov 透明 BT.709)** 与调色板优化透明 **GIF** 导出；
+- [ ] 超长片按 Shot 分段编码 + 哈希缓存 + `ffmpeg -f concat -c copy` 增量重渲无损秒合；
+- [ ] 非常规编码视频自动生成轻代理（Proxy）供流畅预览。
 
 ### V2.4 · Agent 协作闭环与桌面应用形态
-- 基于 `packages/server` 扩展 Agent 专用 CLI / MCP 接口（`validate`、`snapshot` 关键帧拼图自检、读取人类在 UI 中调好的现场参数与播放头）。
-- 协议稳定后，在 `StudioBridge` 抽象层之上按跨平台渲染一致性需求封装桌面应用（Electron 保障 Win/Mac Chromium WebCodecs 一致性，或 Tauri v2 搭配 FFmpeg 后端）。
+- [x] 扩展 Agent 专用 CLI / 实时遥测与视觉自检通道（`studio-cli.mjs snapshot` 关键帧拼图/单帧快照 + 像素覆盖率、`live` 实时读取播放头与运行时报错、`render` 命令行触发导出、单帧 PNG 与多预设/多片段批量导出、A-B 区间循环与倍速、片段克隆）。
+- [ ] 协议稳定后，在 `StudioBridge` 抽象层之上按跨平台渲染一致性需求封装桌面应用（Electron 保障 Win/Mac Chromium WebCodecs 一致性，或 Tauri v2 搭配 FFmpeg 后端）。

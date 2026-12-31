@@ -1,9 +1,14 @@
 import { create } from 'zustand';
 import {
   clamp,
+  type AgentExportRequest,
+  type AgentSnapshotRequest,
   type AssetRecord,
   type ExportFileItem,
+  type ExportFinalizeResult,
+  type ExportFormat,
   type GlobalPrefs,
+  type PlaybackRate,
   type PresetEntry,
   type ProjectRecord,
   type SceneMemory,
@@ -27,6 +32,8 @@ export { findLoadedClip } from './helpers.js';
 let memorySaveTimer: ReturnType<typeof setTimeout> | null = null;
 let prefsSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let ffmpegPollTimer: ReturnType<typeof setInterval> | null = null;
+let telemetryTimer: ReturnType<typeof setTimeout> | null = null;
+let batchCancelRequested = false;
 let toastCounter = 0;
 let lastParamEditKey = '';
 let lastParamEditTs = 0;
@@ -135,37 +142,81 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     }));
   };
 
+  const scheduleTelemetry = (immediate = false) => {
+    const flush = () => {
+      telemetryTimer = null;
+      const s = get();
+      if (!s) return;
+      void studioEngine.bridge.reportTelemetry({
+        activeKey: s.activeKey,
+        playhead: Number(studioEngine.getCurrentTime().toFixed(3)),
+        duration: s.duration,
+        playing: s.playing,
+        playbackRate: s.playbackRate,
+        logicalWidth: s.logicalW,
+        logicalHeight: s.logicalH,
+        bgMode: s.bgMode,
+        rangeEnabled: s.exportRangeEnabled,
+        rangeStart: s.exportRangeStart,
+        rangeEnd: s.exportRangeEnd,
+        diagnostics: s.diagnostics
+      });
+    };
+    if (telemetryTimer) clearTimeout(telemetryTimer);
+    if (immediate) flush();
+    else telemetryTimer = setTimeout(flush, 320);
+  };
+
   studioEngine.bindStateAccessor({
-    getDuration: () => get().duration,
-    getLoop: () => get().loop,
-    getParams: () => get().params,
-    getLogicalSize: () => ({ width: get().logicalW, height: get().logicalH }),
-    getPreviewQuality: () => get().previewQuality,
-    getBgMode: () => get().bgMode,
-    getBackdrop: () => get().backdrop,
-    getObsMode: () => get().obsMode,
-    getAudioSettings: () => ({ enabled: get().sfxEnabled, volume: get().sfxVolume }),
+    getDuration: () => get()?.duration ?? 5,
+    getLoop: () => get()?.loop ?? false,
+    getPlaybackRate: () => get()?.playbackRate ?? 1,
+    getPlaybackRange: () => {
+      const s = get();
+      return {
+        enabled: s?.exportRangeEnabled ?? false,
+        start: s?.exportRangeStart ?? 0,
+        end: s?.exportRangeEnd ?? (s?.duration ?? 5)
+      };
+    },
+    getParams: () => get()?.params ?? {},
+    getLogicalSize: () => ({ width: get()?.logicalW ?? 1920, height: get()?.logicalH ?? 1080 }),
+    getPreviewQuality: () => get()?.previewQuality ?? 'auto',
+    getBgMode: () => get()?.bgMode ?? 'checker',
+    getBackdrop: () => get()?.backdrop ?? null,
+    getObsMode: () => get()?.obsMode ?? false,
+    getAudioSettings: () => ({ enabled: get()?.sfxEnabled ?? true, volume: get()?.sfxVolume ?? 0.8 }),
     getExportSettings: () => {
       const s = get();
       return {
-        mp4Codec: s.mp4Codec,
-        webmCodec: s.codec,
-        fps: s.exportFps,
-        quality: s.exportQuality,
-        scale: s.exportScale,
-        rangeEnabled: s.exportRangeEnabled,
-        rangeStart: s.exportRangeStart,
-        rangeEnd: s.exportRangeEnd
+        mp4Codec: s?.mp4Codec ?? 'avc',
+        webmCodec: s?.codec ?? 'vp8',
+        fps: s?.exportFps ?? 60,
+        quality: s?.exportQuality ?? 'high',
+        scale: s?.exportScale ?? 1,
+        rangeEnabled: s?.exportRangeEnabled ?? false,
+        rangeStart: s?.exportRangeStart ?? 0,
+        rangeEnd: s?.exportRangeEnd ?? (s?.duration ?? 5)
       };
     }
   });
 
-  studioEngine.subscribePlaying(playing => {
-    set({ playing });
-  });
+  queueMicrotask(() => {
+    studioEngine.subscribePlaying(playing => {
+      set({ playing });
+      scheduleTelemetry();
+    });
 
-  studioEngine.subscribeDiagnostics(err => {
-    get().pushDiagnostic(err);
+    studioEngine.subscribeTimeline(() => {
+      // Only report timeline playhead updates when paused/scrubbing so 60fps playback stays 0-overhead
+      if (!studioEngine.isPlaying() && get()?.booted) {
+        scheduleTelemetry();
+      }
+    });
+
+    studioEngine.subscribeDiagnostics(err => {
+      get()?.pushDiagnostic(err);
+    });
   });
 
   return {
@@ -198,6 +249,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     stageGuides: 'none',
     duration: 5.0,
     loop: false,
+    playbackRate: 1,
     playing: false,
     obsMode: false,
 
@@ -218,6 +270,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     isExporting: false,
     exportFormat: null,
     exportProgress: null,
+    batchExportProgress: null,
     lastExport: null,
 
     assets: [],
@@ -319,14 +372,16 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         exportContainer:
           prefs.exportContainer === 'prores-mov' && capabilities.proresSupported
             ? 'prores-mov'
-            : prefs.exportContainer === 'webm' || prefs.exportContainer === 'mp4'
-              ? prefs.exportContainer
-              : (prefs.bgMode || 'checker') === 'checker'
-                ? 'webm'
-                : 'mp4',
+            : prefs.exportContainer === 'gif' && capabilities.ffmpegAvailable
+              ? 'gif'
+              : prefs.exportContainer === 'webm' || prefs.exportContainer === 'mp4'
+                ? prefs.exportContainer
+                : (prefs.bgMode || 'checker') === 'checker'
+                  ? 'webm'
+                  : 'mp4',
         mp4Codec: prefs.mp4Codec === 'hevc' ? 'hevc' : 'avc',
         codec: prefs.codec === 'vp9' ? 'vp9' : 'vp8',
-        exportFps: prefs.exportFps && [24, 25, 30, 60].includes(prefs.exportFps) ? prefs.exportFps : 60,
+        exportFps: prefs.exportFps && [15, 24, 25, 30, 60].includes(prefs.exportFps) ? prefs.exportFps : 60,
         exportQuality:
           prefs.exportQuality && ['medium', 'high', 'very-high'].includes(prefs.exportQuality)
             ? prefs.exportQuality
@@ -618,6 +673,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       persistPrefs();
       await studioEngine.mountScene(spec, false);
       studioEngine.replay(playAudio);
+      scheduleTelemetry(true);
     },
 
     openClipCreateModal(projectId) {
@@ -654,6 +710,19 @@ export const useStudioStore = create<StudioStore>((set, get) => {
           ? get().projects.find(p => p.id === targetProjectId)?.name || targetProjectId
           : I18N[get().lang].commonArea;
         get().showToast(I18N[get().lang].clipMoved(name, targetLabel, migratedResources));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    async duplicateClip(scopeKey) {
+      try {
+        const entry = await studioEngine.bridge.duplicateClip(scopeKey);
+        await get().syncWorkspaceFromServer();
+        await get().selectScene(entry.scopeKey, false);
+        const rec = findLoadedClip(get().scenes, entry.scopeKey);
+        const name = rec ? tLabel(rec.spec.meta.name, get().lang) || entry.id : entry.id;
+        get().showToast(I18N[get().lang].clipDuplicated(name));
       } catch (err) {
         get().showToast(err instanceof Error ? err.message : String(err), true);
       }
@@ -776,6 +845,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     setBgMode(bgMode) {
       set({ bgMode });
       persistPrefs();
+      scheduleTelemetry();
     },
 
     updateBackdrop(patch) {
@@ -887,6 +957,14 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       if (get().activeKey) scheduleMemorySave(get().activeKey!);
     },
 
+    setPlaybackRate(playbackRate) {
+      const valid: PlaybackRate[] = [0.25, 0.5, 1, 1.5, 2];
+      const next = valid.includes(playbackRate) ? playbackRate : 1;
+      set({ playbackRate: next });
+      studioEngine.onPlaybackRateChanged(next);
+      scheduleTelemetry();
+    },
+
     setObsMode(obsMode) {
       set({ obsMode });
       studioEngine.syncCanvasBackingSize();
@@ -940,12 +1018,14 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         exportRangeStart: clamp(get().exportRangeStart, 0, Math.max(0, dur - 0.1)),
         exportRangeEnd: clamp(get().exportRangeEnd || dur, 0.1, dur)
       });
+      scheduleTelemetry();
     },
     setExportRange(start, end) {
       const dur = get().duration;
       const s = clamp(Number.isFinite(start) ? start : 0, 0, Math.max(0, dur - 0.1));
       const e = clamp(Number.isFinite(end) ? end : dur, Math.min(dur, s + 0.1), dur);
       set({ exportRangeStart: Number(s.toFixed(2)), exportRangeEnd: Number(e.toFixed(2)) });
+      scheduleTelemetry();
     },
     setExportModalOpen(exportModalOpen) {
       set({ exportModalOpen });
@@ -978,7 +1058,131 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       }
     },
 
+    async exportStillPng() {
+      await get().startExport('png-still');
+    },
+
+    async startBatchExport(items, format) {
+      if (get().isExporting || items.length === 0) return;
+      const t = I18N[get().lang];
+      batchCancelRequested = false;
+
+      const prevActiveKey = get().activeKey;
+      const prevTime = studioEngine.getCurrentTime();
+      const completed: ExportFinalizeResult[] = [];
+      const failed: Array<{ label: string; error: string }> = [];
+
+      set({
+        isExporting: true,
+        exportFormat: format,
+        exportProgress: { phase: 'warmup', currentFrame: 0, totalFrames: 1, fps: 0, etaSec: 0 },
+        batchExportProgress: {
+          currentIndex: 1,
+          totalJobs: items.length,
+          currentLabel: items[0].label,
+          completed: [],
+          failed: []
+        }
+      });
+
+      try {
+        for (let i = 0; i < items.length; i++) {
+          if (batchCancelRequested) break;
+          const item = items[i];
+          set(st => ({
+            exportProgress: { phase: 'warmup', currentFrame: 0, totalFrames: 1, fps: 0, etaSec: 0 },
+            batchExportProgress: st.batchExportProgress
+              ? { ...st.batchExportProgress, currentIndex: i + 1, currentLabel: item.label }
+              : null
+          }));
+
+          try {
+            if (get().activeKey !== item.scopeKey) {
+              await get().selectScene(item.scopeKey, false);
+              studioEngine.pause();
+            }
+
+            const rec = findLoadedClip(get().scenes, item.scopeKey);
+            if (!rec) throw new Error(`Clip not found: ${item.scopeKey}`);
+
+            const s = get();
+            let overrides: Parameters<typeof studioEngine.runExport>[2] = {
+              fileNamePrefix: item.fileNameSuffix ? `${rec.spec.meta.id}_${item.fileNameSuffix}` : rec.spec.meta.id
+            };
+
+            if (item.presetName) {
+              const preset = (s.presetsByScene[item.scopeKey] || []).find(p => p.name === item.presetName);
+              if (preset) {
+                const defaults = getDefaultsForScene(rec.spec);
+                const mergedParams = { ...defaults, ...(preset.params || {}) };
+                const res = computeResolution(
+                  rec.spec,
+                  preset.resPresetId || s.resPresetId,
+                  preset.customW || s.customW,
+                  preset.customH || s.customH
+                );
+                overrides = {
+                  params: mergedParams,
+                  duration: typeof preset.duration === 'number' ? preset.duration : s.duration,
+                  bgMode: preset.bgMode || s.bgMode,
+                  logicalWidth: res.logicalW,
+                  logicalHeight: res.logicalH,
+                  backdrop: preset.backdrop ? normalizeBackdrop(preset.backdrop) : s.backdrop,
+                  rangeEnabled: false,
+                  fileNamePrefix: `${rec.spec.meta.id}_${item.fileNameSuffix || preset.name}`
+                };
+              }
+            }
+
+            const res = await studioEngine.runExport(format, progress => {
+              set({ exportProgress: progress });
+            }, overrides);
+
+            if (res) {
+              completed.push(res);
+              set(st => ({
+                lastExport: res,
+                batchExportProgress: st.batchExportProgress
+                  ? { ...st.batchExportProgress, completed: [...completed] }
+                  : null
+              }));
+            } else {
+              batchCancelRequested = true;
+              break;
+            }
+          } catch (err) {
+            failed.push({ label: item.label, error: err instanceof Error ? err.message : String(err) });
+            set(st => ({
+              batchExportProgress: st.batchExportProgress
+                ? { ...st.batchExportProgress, failed: [...failed] }
+                : null
+            }));
+          }
+        }
+      } finally {
+        if (prevActiveKey && get().activeKey !== prevActiveKey) {
+          await get().selectScene(prevActiveKey, false);
+          studioEngine.pause();
+          studioEngine.seekTo(prevTime);
+        }
+        set({
+          isExporting: false,
+          exportFormat: null,
+          exportProgress: null,
+          batchExportProgress: null
+        });
+        void get().refreshExportHistory();
+        if (batchCancelRequested) {
+          get().showToast(t.batchCanceledToast(completed.length));
+        } else {
+          get().showToast(t.batchDoneToast(completed.length, failed.length), failed.length > 0 && completed.length === 0);
+        }
+        batchCancelRequested = false;
+      }
+    },
+
     cancelExport() {
+      batchCancelRequested = true;
       studioEngine.cancelExport();
     },
 
@@ -1382,9 +1586,11 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         }
         return { diagnostics: [err, ...st.diagnostics].slice(0, 20) };
       });
+      scheduleTelemetry(true);
     },
     clearDiagnostics() {
       set({ diagnostics: [], diagnosticsOpen: false });
+      scheduleTelemetry(true);
     },
     setDiagnosticsOpen(diagnosticsOpen) {
       set({ diagnosticsOpen });
@@ -1417,6 +1623,189 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         }
       }
       return lines.join('\n');
+    },
+
+    reportTelemetryNow() {
+      scheduleTelemetry(true);
+    },
+
+    async handleAgentCommand(cmd) {
+      const claimed = await studioEngine.bridge.claimAgentCommand(cmd.reqId).catch(() => false);
+      if (!claimed) return;
+
+      try {
+        if (cmd.action === 'snapshot') {
+          const req = (cmd.payload || {}) as AgentSnapshotRequest;
+          let targetKey = req.scopeKey || get().activeKey;
+          let rec = findLoadedClip(get().scenes, targetKey);
+          if (!rec) {
+            await get().syncWorkspaceFromServer();
+            targetKey = req.scopeKey || get().activeKey;
+            rec = findLoadedClip(get().scenes, targetKey);
+          }
+          if (!rec) {
+            throw new Error(`Clip not found in Studio: ${targetKey || '(none active)'}`);
+          }
+
+          const s = get();
+          const isActiveScene = rec.info.scopeKey === s.activeKey;
+          const defaults = getDefaultsForScene(rec.spec);
+          const preset = req.preset
+            ? (s.presetsByScene[rec.info.scopeKey] || []).find(p => p.name === req.preset)
+            : undefined;
+          const savedMem = s.memoryByScene[rec.info.scopeKey];
+
+          let params: SceneParams = preset
+            ? { ...defaults, ...(preset.params || {}) }
+            : isActiveScene
+              ? { ...s.params }
+              : savedMem?.params
+                ? { ...defaults, ...savedMem.params }
+                : defaults;
+          if (req.params && typeof req.params === 'object') {
+            params = { ...params, ...req.params };
+          }
+
+          const duration =
+            typeof preset?.duration === 'number'
+              ? preset.duration
+              : isActiveScene
+                ? s.duration
+                : typeof savedMem?.duration === 'number'
+                  ? savedMem.duration
+                  : rec.spec.meta.defaultDuration ?? 5;
+
+          const bgMode = req.bgMode || preset?.bgMode || s.bgMode;
+          const backdrop = preset?.backdrop
+            ? normalizeBackdrop(preset.backdrop)
+            : isActiveScene
+              ? s.backdrop
+              : normalizeBackdrop(savedMem?.backdrop);
+
+          const baseRes = computeResolution(
+            rec.spec,
+            preset?.resPresetId || (isActiveScene ? s.resPresetId : 'default'),
+            preset?.customW || s.customW,
+            preset?.customH || s.customH
+          );
+          const logicalWidth =
+            typeof req.width === 'number' && req.width >= 64 ? Math.round(req.width) : baseRes.logicalW;
+          const logicalHeight =
+            typeof req.height === 'number' && req.height >= 64 ? Math.round(req.height) : baseRes.logicalH;
+
+          const output = await studioEngine.renderAgentSnapshot({
+            scopeKey: rec.info.scopeKey,
+            spec: rec.spec,
+            isActiveScene,
+            duration,
+            params,
+            logicalWidth,
+            logicalHeight,
+            bgMode,
+            backdrop,
+            req
+          });
+
+          await studioEngine.bridge.submitAgentCommandResult(cmd.reqId, {
+            ok: true,
+            data: output.data,
+            imageBlob: output.pngBlob,
+            imageFileName: output.imageFileName
+          });
+          return;
+        }
+
+        if (cmd.action === 'export') {
+          if (get().isExporting) {
+            throw new Error('Studio is currently running another export job.');
+          }
+          const req = (cmd.payload || {}) as AgentExportRequest;
+          let targetKey = req.scopeKey || get().activeKey;
+          let rec = findLoadedClip(get().scenes, targetKey);
+          if (!rec) {
+            await get().syncWorkspaceFromServer();
+            targetKey = req.scopeKey || get().activeKey;
+            rec = findLoadedClip(get().scenes, targetKey);
+          }
+          if (!rec) {
+            throw new Error(`Clip not found in Studio: ${targetKey || '(none active)'}`);
+          }
+
+          const prevKey = get().activeKey;
+          const prevTime = studioEngine.getCurrentTime();
+          const format: ExportFormat = req.format || get().exportContainer;
+
+          try {
+            if (get().activeKey !== rec.info.scopeKey) {
+              await get().selectScene(rec.info.scopeKey, false);
+              studioEngine.pause();
+            }
+
+            const s = get();
+            const preset = req.preset
+              ? (s.presetsByScene[rec.info.scopeKey] || []).find(p => p.name === req.preset)
+              : undefined;
+            const overrides: Parameters<typeof studioEngine.runExport>[2] = {
+              fps: req.fps,
+              quality: req.quality,
+              scale: req.scale,
+              bgMode: req.bgMode,
+              atTime: req.atTime
+            };
+            if (preset) {
+              const defaults = getDefaultsForScene(rec.spec);
+              const res = computeResolution(
+                rec.spec,
+                preset.resPresetId || s.resPresetId,
+                preset.customW || s.customW,
+                preset.customH || s.customH
+              );
+              overrides.params = { ...defaults, ...(preset.params || {}) };
+              overrides.duration = typeof preset.duration === 'number' ? preset.duration : s.duration;
+              overrides.bgMode = req.bgMode || preset.bgMode || s.bgMode;
+              overrides.logicalWidth = res.logicalW;
+              overrides.logicalHeight = res.logicalH;
+              overrides.backdrop = preset.backdrop ? normalizeBackdrop(preset.backdrop) : s.backdrop;
+              overrides.fileNamePrefix = `${rec.spec.meta.id}_${preset.name}`;
+            }
+
+            set({
+              isExporting: true,
+              exportFormat: format,
+              exportProgress: { phase: 'warmup', currentFrame: 0, totalFrames: 1, fps: 0, etaSec: 0 }
+            });
+            const result = await studioEngine.runExport(
+              format,
+              progress => set({ exportProgress: progress }),
+              overrides
+            );
+            if (!result) throw new Error('Export was canceled');
+            set({ lastExport: result });
+            void get().refreshExportHistory();
+            await studioEngine.bridge.submitAgentCommandResult(cmd.reqId, {
+              ok: true,
+              data: { scopeKey: rec.info.scopeKey, format, ...result }
+            });
+          } finally {
+            set({ isExporting: false, exportFormat: null, exportProgress: null });
+            if (prevKey && get().activeKey !== prevKey) {
+              await get().selectScene(prevKey, false);
+              studioEngine.pause();
+              studioEngine.seekTo(prevTime);
+            }
+          }
+          return;
+        }
+
+        throw new Error(`Unsupported agent command action: ${String(cmd.action)}`);
+      } catch (err) {
+        await studioEngine.bridge
+          .submitAgentCommandResult(cmd.reqId, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err)
+          })
+          .catch(() => {});
+      }
     }
   };
 });
