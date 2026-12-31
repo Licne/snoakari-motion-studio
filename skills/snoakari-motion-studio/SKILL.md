@@ -10,7 +10,7 @@ license: AGPL-3.0
 metadata:
   author: Licne
   repository: https://github.com/Licne/snoakari-motion-studio
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 # SnoAkari Motion Studio Skill
@@ -54,6 +54,10 @@ node "<skill-dir>/scripts/studio-cli.mjs" resources [--project <proj-id>]
   node "<skill-dir>/scripts/studio-cli.mjs" upload "<local-file>" [--project <proj-id>|common]
   ```
   Use the returned `ref` (`asset://project/...` or `asset://common/...`) directly as a parameter default or media asset.
+- Choreographing to real BGM, voiceover, or a video's audio track? Extract exact ±16ms onsets/kicks, BPM, energy sections, and speech/silence intervals (pair this timing sheet with direct audio listening when available):
+  ```bash
+  node "<skill-dir>/scripts/studio-cli.mjs" audio analyze <asset://...|local-file> [--start 0] [--end 60]
+  ```
 - Editing an existing clip or debugging a frame the user paused on? Inspect live playhead, params & runtime/WebGL errors in one shot:
   ```bash
   node "<skill-dir>/scripts/studio-cli.mjs" live

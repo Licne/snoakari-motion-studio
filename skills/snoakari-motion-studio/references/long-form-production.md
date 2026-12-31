@@ -7,7 +7,7 @@ Use `defineSequence(...)` whenever a project exceeds ~30 seconds, has 3+ distinc
 ## 1. Recommended Modular Folder Layout
 
 ```text
-workspace/scenes/<project-id>/
+workspace/projects/<project-id>/clips/<clip-id>/
 ├── index.ts              # defineSequence({ meta, schema, audioTracks, subtitles, shots, renderOverlay })
 ├── shots/
 │   ├── 01-intro.ts       # Export ShotModule
@@ -76,6 +76,7 @@ const pulse = 1 + a.bass * 0.15 + a.flux * 0.08;
 ```
 
 - Every value is computed offline on a 60Hz grid and linearly interpolated at `t`, guaranteeing **bit-identical** motion across preview scrubbing, 24/30/60fps MP4/WebM/ProRes export, and PNG sequences.
+- For **frame-accurate beat cuts or voiceover chapter transitions**, run `studio-cli.mjs audio analyze <asset://...>` before authoring `shots` so you have exact ±16ms `onsets`, `beats`, `sections`, and `speechSegments`/`silences` timestamps (if your model supports direct audio listening, listen for lyrics/mood and use `audio analyze` as the precision ruler).
 
 ---
 

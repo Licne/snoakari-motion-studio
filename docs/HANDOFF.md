@@ -26,6 +26,9 @@
   - **AI 视觉快照拼图与实时遥测闭环**：新增 `packages/server/src/agent.ts` 实时遥测与 SSE `agent-command` RPC 通道（含 2.5s Vite 重连宽限窗与多标签防重复认领），前端实现无感离屏渲染的 6 帧 Contact Sheet / 单帧快照生成器（含 `renderMs`、`nonEmptyPct` 像素覆盖率与运行时错误采集，自动落盘至已 gitignore 的 `workspace/.snapshots/`）；`studio-cli.mjs` 与配套 Skill 新增 `snapshot`、`live`/`diagnostics` 与 `render` 命令行导出。
   - **单帧 PNG / 透明 GIF / 批量导出**：扩展 `@snoakari/core` 与 `@snoakari/server` 导出管线，支持舞台工具栏一键保存全尺寸当前帧 PNG（`png-still`）、基于 FFmpeg 双阶段调色板优化的高质量透明 GIF（`gif`），以及 Export 弹窗「批量导出」标签页（支持当前片段多预设或当前项目多片段排队连续渲染）。
   - **时间轴与片段高频打磨**：新增播放倍速切换（`0.25x`~`2x`，快捷键 `[`/`]`）、舞台 `I`/`O`/`A-B` 区间高亮循环预览与导出联动，以及「克隆片段副本」（`POST /api/clips/duplicate` + UI 菜单 + CLI，自动重写 `meta.id` 与预设缩略图）。
+- 完成 **音频体验升级 + AI 离线节拍/结构分析（`v1.5` 能力集）**，并在 `AGENTS.md` 固化「全局开发思维（Holistic Engineering）」：
+  - **审片音频体验**：舞台底部播放栏新增快捷静音/音量弹出条（`M` 快捷键、4 档预设、拖拽解静音，兼容窄屏自动换行）；资源面板与属性栏 `audio` 字段支持点击直接试听与进度条点击定位，并与主舞台播放/导出/删除全局互斥；进度条轨道内嵌零空闲开销的 DPR 高清音频波形背景（复用 `LiveAudioPlayer` 预渲染缓存与离线 `AudioAnalysisTrack`）。
+  - **AI 离线音频节拍与结构分析**：新增服务端 `ServerAudioAnalyzer`（`POST /api/audio/analyze`，FFmpeg 统一解码任意音视频音轨 + 纯 JS WAV 零依赖兜底 + LRU 缓存 + 1200s 内存护栏）与 `studio-cli.mjs audio analyze <asset://...|file>`，输出 ±16ms 瞬态重音/鼓点（`onsets`）、自相关 `bpm` + 置信度与相位对齐拍点（`beats`）、能量分段（`sections`）及口播/静音区间（`speechSegments` / `silences`）；保持 100% 比特原声直出（不加有延迟/染色的全局压缩器，不加限制 AI 创造力的程序化音效预设原语），并同步升级捆绑与全局 Skill 至 `v1.5.0`。
 
 ## Next Suggested Starting Point
 

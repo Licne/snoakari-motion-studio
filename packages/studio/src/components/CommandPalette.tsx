@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Camera, CopyPlus, Download, Film, Folder, FolderPlus, Globe, Plus, Search, Settings } from 'lucide-react';
+import { Camera, CopyPlus, Download, Film, Folder, FolderPlus, Globe, Plus, Search, Settings, Volume2, VolumeX } from 'lucide-react';
 import { I18N, tLabel } from '../i18n/index.js';
 import { useStudioStore } from '../store/useStudioStore.js';
 
@@ -17,6 +17,9 @@ export const CommandPalette: React.FC = () => {
   const activeKey = useStudioStore(s => s.activeKey);
   const duplicateClip = useStudioStore(s => s.duplicateClip);
   const exportStillPng = useStudioStore(s => s.exportStillPng);
+  const sfxEnabled = useStudioStore(s => s.sfxEnabled);
+  const sfxVolume = useStudioStore(s => s.sfxVolume);
+  const setSfxEnabled = useStudioStore(s => s.setSfxEnabled);
   const setExportModalOpen = useStudioStore(s => s.setExportModalOpen);
   const setSettingsModalOpen = useStudioStore(s => s.setSettingsModalOpen);
 
@@ -72,7 +75,7 @@ export const CommandPalette: React.FC = () => {
           <div className="max-h-80 overflow-y-auto p-1.5">
             {/* Quick Actions */}
             {(!query ||
-              'settings preferences font scale ui ffmpeg prores gif png still snapshot duplicate clone 设置 偏好 字号 缩放 截图 克隆'.includes(
+              'settings preferences font scale ui ffmpeg prores gif png still snapshot duplicate clone mute audio volume sound 设置 偏好 字号 缩放 截图 克隆 静音 音频 音量'.includes(
                 query
               )) && (
               <div className="mb-2">
@@ -144,6 +147,29 @@ export const CommandPalette: React.FC = () => {
                       <span>{t.duplicateClip}</span>
                     </button>
                   )}
+                {(!query || 'mute audio volume sound 静音 音频 音量'.includes(query)) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const isMuted = !sfxEnabled || sfxVolume <= 0.001;
+                      setSfxEnabled(isMuted);
+                      setOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
+                  >
+                    <span className="flex items-center gap-2">
+                      {!sfxEnabled || sfxVolume <= 0.001 ? (
+                        <VolumeX className="h-3.5 w-3.5 text-red-400" />
+                      ) : (
+                        <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                      )}
+                      <span>{t.toggleMuteCmd}</span>
+                    </span>
+                    <kbd className="rounded border border-[#2c303e] bg-[#0e1014] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[#7a8094]">
+                      M
+                    </kbd>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

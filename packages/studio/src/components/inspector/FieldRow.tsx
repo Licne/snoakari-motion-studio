@@ -1,8 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { FileText, Film, Image as ImageIcon, Music, RotateCcw, Upload, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { FileText, Film, Image as ImageIcon, Music, Pause, Play, RotateCcw, Upload, X } from 'lucide-react';
 import type { AssetRecord, SchemaField } from '@snoakari/core';
 import { DEFAULT_FONT_OPTIONS, I18N, tLabel } from '../../i18n/index.js';
 import { studioEngine } from '../../engine/controller.js';
+import { audioAudition, type AudioAuditionState } from '../../engine/audioAudition.js';
 import { useStudioStore } from '../../store/useStudioStore.js';
 import { StudioSelect, type StudioSelectOption } from '../StudioSelect.js';
 import { RESOURCE_DRAG_MIME } from '../ResourcesPanel.js';
@@ -21,12 +22,18 @@ export const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets, active
   const uploadAssetAndBind = useStudioStore(s => s.uploadAssetAndBind);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dropActive, setDropActive] = useState(false);
+  const [audition, setAudition] = useState<AudioAuditionState | null>(null);
 
   const t = I18N[lang];
   const labelText = tLabel(field.label, lang) || field.key;
   const descText = field.description ? tLabel(field.description, lang) : '';
   const type = field.type || 'text';
   const isModified = value !== field.default && !(value === undefined && field.default === undefined);
+
+  useEffect(() => {
+    if (type !== 'audio') return;
+    return audioAudition.subscribe(setAudition);
+  }, [type]);
 
   const bindResourceRef = (ref: string, mediaType: 'image' | 'audio' | 'video' | 'subtitle' | 'font', fontFamily?: string) => {
     if (mediaType === 'font' && fontFamily) {
@@ -303,63 +310,114 @@ export const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets, active
                   ? t.noSubtitle
                   : t.noAudio;
 
+        const auditionKey = currentAsset?.ref || strVal || resolvedUrl;
+        const isAudioActive = type === 'audio' && Boolean(resolvedUrl) && audition?.activeRef === auditionKey;
+        const isAudioPlaying = isAudioActive && Boolean(audition?.playing);
+        const audioDur = isAudioActive && (audition?.duration ?? 0) > 0 ? audition!.duration : currentAsset?.duration ?? 0;
+        const audioPct = isAudioActive && audioDur > 0 ? Math.min(100, ((audition?.currentTime ?? 0) / audioDur) * 100) : 0;
+
         return (
           <div className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-2 rounded-md border border-[#252832] bg-[#0c0d10] p-1.5">
-              {previewThumb ? (
-                <img
-                  src={previewThumb}
-                  alt=""
-                  className="h-8 w-8 shrink-0 rounded border border-[#252832] bg-[#16181f] object-cover"
-                />
-              ) : (
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-[#252832] bg-[#16181f] text-[#7a8094]">
-                  {type === 'image' ? (
-                    <ImageIcon className="h-3.5 w-3.5" />
-                  ) : type === 'video' ? (
-                    <Film className="h-3.5 w-3.5" />
-                  ) : type === 'subtitle' ? (
-                    <FileText className="h-3.5 w-3.5" />
-                  ) : (
-                    <Music className="h-3.5 w-3.5" />
-                  )}
+            <div className="flex flex-col gap-1.5 rounded-md border border-[#252832] bg-[#0c0d10] p-1.5">
+              <div className="flex items-center gap-2">
+                {previewThumb ? (
+                  <img
+                    src={previewThumb}
+                    alt=""
+                    className="h-8 w-8 shrink-0 rounded border border-[#252832] bg-[#16181f] object-cover"
+                  />
+                ) : type === 'audio' && resolvedUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => audioAudition.toggle(auditionKey, resolvedUrl)}
+                    title={isAudioPlaying ? t.auditionPauseTip : t.auditionPlayTip}
+                    aria-label={isAudioPlaying ? t.auditionPauseTip : t.auditionPlayTip}
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded border transition ${
+                      isAudioPlaying
+                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                        : 'border-emerald-500/35 bg-[#16181f] text-emerald-300 hover:border-emerald-400/65 hover:bg-emerald-500/15'
+                    }`}
+                  >
+                    {isAudioPlaying ? (
+                      <Pause className="h-3.5 w-3.5 fill-current" />
+                    ) : (
+                      <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                    )}
+                  </button>
+                ) : (
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-[#252832] bg-[#16181f] text-[#7a8094]">
+                    {type === 'image' ? (
+                      <ImageIcon className="h-3.5 w-3.5" />
+                    ) : type === 'video' ? (
+                      <Film className="h-3.5 w-3.5" />
+                    ) : type === 'subtitle' ? (
+                      <FileText className="h-3.5 w-3.5" />
+                    ) : (
+                      <Music className="h-3.5 w-3.5" />
+                    )}
+                  </div>
+                )}
+
+                <div className="min-w-0 flex-1 truncate text-xs text-[#9ea3b4]" title={statusText}>
+                  {statusText}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex h-6 items-center gap-1 rounded border border-[#2a2e3a] bg-[#17191f] px-2 text-xs text-[#d6d9e4] hover:border-[#3c4152] hover:text-white"
+                  >
+                    <Upload className="h-3 w-3" />
+                    <span>{uploadLabel}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!strVal}
+                    title={t.clearMedia}
+                    onClick={() => {
+                      if (isAudioActive) audioAudition.stop();
+                      setParam(field.key, '');
+                    }}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#2a2e3a] bg-[#17191f] text-[#8b90a0] hover:border-red-500/40 hover:text-red-300 disabled:opacity-35"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept={acceptAttr}
+                    className="hidden"
+                    onChange={e => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file) void uploadAssetAndBind(field.key, file, type);
+                    }}
+                  />
+                </div>
+              </div>
+
+              {isAudioActive && (
+                <div className="flex items-center gap-2 px-0.5">
+                  <div
+                    onClick={e => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      if (rect.width > 0) {
+                        audioAudition.seek(auditionKey, (e.clientX - rect.left) / rect.width);
+                      }
+                    }}
+                    className="h-1.5 flex-1 cursor-pointer overflow-hidden rounded-full bg-[#1f232e]"
+                  >
+                    <div
+                      className="h-full bg-emerald-400 transition-[width] duration-75"
+                      style={{ width: `${audioPct}%` }}
+                    />
+                  </div>
+                  <span className="tabular-nums shrink-0 font-mono text-[0.6875rem] text-emerald-300/90">
+                    {(audition?.currentTime ?? 0).toFixed(1)}s{audioDur > 0 ? ` / ${audioDur.toFixed(1)}s` : ''}
+                  </span>
                 </div>
               )}
-
-              <div className="min-w-0 flex-1 truncate text-xs text-[#9ea3b4]" title={statusText}>
-                {statusText}
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex h-6 items-center gap-1 rounded border border-[#2a2e3a] bg-[#17191f] px-2 text-xs text-[#d6d9e4] hover:border-[#3c4152] hover:text-white"
-                >
-                  <Upload className="h-3 w-3" />
-                  <span>{uploadLabel}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!strVal}
-                  title={t.clearMedia}
-                  onClick={() => setParam(field.key, '')}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#2a2e3a] bg-[#17191f] text-[#8b90a0] hover:border-red-500/40 hover:text-red-300 disabled:opacity-35"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept={acceptAttr}
-                  className="hidden"
-                  onChange={e => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (file) void uploadAssetAndBind(field.key, file, type);
-                  }}
-                />
-              </div>
             </div>
 
             {groupedMediaOptions.length > 1 && (

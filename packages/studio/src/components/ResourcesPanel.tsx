@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   ArrowUpRight,
@@ -11,6 +11,8 @@ import {
   Layers,
   MoreHorizontal,
   Music,
+  Pause,
+  Play,
   Search,
   Trash2,
   Type,
@@ -19,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { AssetKind, AssetRecord } from '@snoakari/core';
 import { I18N, formatBytes } from '../i18n/index.js';
+import { audioAudition, type AudioAuditionState } from '../engine/audioAudition.js';
 import { findLoadedClip, useStudioStore } from '../store/useStudioStore.js';
 
 export const RESOURCE_DRAG_MIME = 'application/x-snoakari-resource';
@@ -58,8 +61,11 @@ export const ResourcesPanel: React.FC = () => {
   const [kindFilter, setKindFilter] = useState<'all' | AssetKind>('all');
   const [query, setQuery] = useState('');
   const [isDragOver, setIsDragOver] = useState(false);
+  const [audition, setAudition] = useState<AudioAuditionState>(() => audioAudition.getState());
   const uploadRef = useRef<HTMLInputElement | null>(null);
   const t = I18N[lang];
+
+  useEffect(() => audioAudition.subscribe(setAudition), []);
 
   const activeClipProjId = findLoadedClip(scenes, activeKey)?.info.projectId ?? null;
   const currentProjectId =
@@ -228,28 +234,87 @@ export const ResourcesPanel: React.FC = () => {
           <div className="grid grid-cols-2 gap-1.5">
             {scopedAssets.map(asset => {
               const previewSrc = asset.kind === 'image' ? asset.url : asset.thumbUrl;
+              const isAudio = asset.kind === 'audio';
+              const isAuditionActive = isAudio && audition.activeRef === asset.ref;
+              const isAuditionPlaying = isAuditionActive && audition.playing;
+              const audDur = isAuditionActive && audition.duration > 0 ? audition.duration : asset.duration ?? 0;
+              const audPct = isAuditionActive && audDur > 0 ? Math.min(100, (audition.currentTime / audDur) * 100) : 0;
               return (
                 <div
                   key={asset.ref}
                   draggable
                   onDragStart={e => handleCardDragStart(e, asset)}
                   title={`${asset.name}\n${asset.ref}\n${t.dragToBindHint}`}
-                  className="group relative flex cursor-grab flex-col overflow-hidden rounded-lg border border-[#252832] bg-[#17191f] transition hover:border-[#3c4152] active:cursor-grabbing"
+                  className={`group relative flex cursor-grab flex-col overflow-hidden rounded-lg border bg-[#17191f] transition active:cursor-grabbing ${
+                    isAuditionPlaying
+                      ? 'border-emerald-500/60 shadow-[0_0_0_1px_rgba(16,185,129,0.2)]'
+                      : 'border-[#252832] hover:border-[#3c4152]'
+                  }`}
                 >
                   {/* Visual Preview */}
                   <div className="relative flex h-16 items-center justify-center bg-[#0d0e12]">
                     {previewSrc ? (
                       <img src={previewSrc} alt="" className="h-full w-full object-cover" draggable={false} />
+                    ) : isAudio ? (
+                      <button
+                        type="button"
+                        draggable={false}
+                        onMouseDown={e => e.stopPropagation()}
+                        onClick={e => {
+                          e.stopPropagation();
+                          audioAudition.toggle(asset.ref, asset.url);
+                        }}
+                        title={isAuditionPlaying ? t.auditionPauseTip : t.auditionPlayTip}
+                        aria-label={isAuditionPlaying ? t.auditionPauseTip : t.auditionPlayTip}
+                        className={`inline-flex h-9 w-9 items-center justify-center rounded-full border transition ${
+                          isAuditionPlaying
+                            ? 'border-emerald-400/70 bg-emerald-500/25 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.35)]'
+                            : 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300 hover:border-emerald-400/70 hover:bg-emerald-500/22'
+                        }`}
+                      >
+                        {isAuditionPlaying ? (
+                          <Pause className="h-4 w-4 fill-current" />
+                        ) : (
+                          <Play className="ml-0.5 h-4 w-4 fill-current" />
+                        )}
+                      </button>
                     ) : (
                       <KindIcon kind={asset.kind} />
                     )}
                     <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 font-mono text-[0.625rem] uppercase text-[#c7cbd8]">
                       {asset.kind}
                     </span>
-                    {asset.duration !== undefined && (
+                    {isAuditionActive && audDur > 0 ? (
+                      <span className="tabular-nums absolute bottom-1 right-1 rounded bg-emerald-950/85 px-1 py-0.5 font-mono text-[0.625rem] text-emerald-200">
+                        {audition.currentTime.toFixed(1)}/{audDur.toFixed(1)}s
+                      </span>
+                    ) : asset.duration !== undefined ? (
                       <span className="tabular-nums absolute bottom-1 right-1 rounded bg-black/70 px-1 py-0.5 font-mono text-[0.625rem] text-[#e2e8f0]">
                         {asset.duration.toFixed(1)}s
                       </span>
+                    ) : null}
+
+                    {isAuditionActive && (
+                      <div
+                        role="progressbar"
+                        aria-valuenow={Math.round(audPct)}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        onMouseDown={e => e.stopPropagation()}
+                        onClick={e => {
+                          e.stopPropagation();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          if (rect.width > 0) {
+                            audioAudition.seek(asset.ref, (e.clientX - rect.left) / rect.width);
+                          }
+                        }}
+                        className="absolute inset-x-0 bottom-0 h-1.5 cursor-pointer bg-[#1a1d24]/90"
+                      >
+                        <div
+                          className="h-full bg-emerald-400 transition-[width] duration-75"
+                          style={{ width: `${audPct}%` }}
+                        />
+                      </div>
                     )}
 
                     {/* Context menu trigger */}

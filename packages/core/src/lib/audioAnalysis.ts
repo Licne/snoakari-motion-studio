@@ -290,6 +290,103 @@ export function sampleAudioTrack(track: AudioAnalysisTrack, t: number): AudioFra
 }
 
 /**
+ * Downsamples a rendered AudioBuffer into a compact normalized peak array [0..1]
+ * suitable for timeline waveform visualization. Returns null for effectively silent audio.
+ */
+export function extractWaveformFromAudioBuffer(buffer: AudioBuffer, barCount = 180): Float32Array | null {
+  const numCh = buffer.numberOfChannels;
+  const len = buffer.length;
+  const bars = Math.max(16, Math.min(512, Math.floor(barCount)));
+  if (numCh === 0 || len === 0) return null;
+
+  const channels: Float32Array[] = [];
+  for (let ch = 0; ch < numCh; ch++) {
+    channels.push(buffer.getChannelData(ch));
+  }
+
+  const peaks = new Float32Array(bars);
+  const samplesPerBar = len / bars;
+  let globalMax = 0;
+
+  for (let b = 0; b < bars; b++) {
+    const start = Math.floor(b * samplesPerBar);
+    const end = Math.min(len, Math.max(start + 1, Math.floor((b + 1) * samplesPerBar)));
+    // Stride large windows so even a 120s 48kHz buffer extracts in <2ms
+    const stride = Math.max(1, Math.floor((end - start) / 256));
+    let barPeak = 0;
+    let sumSq = 0;
+    let count = 0;
+
+    for (let i = start; i < end; i += stride) {
+      let s = 0;
+      for (let ch = 0; ch < numCh; ch++) {
+        s += channels[ch][i];
+      }
+      s /= numCh;
+      const abs = Math.abs(s);
+      if (abs > barPeak) barPeak = abs;
+      sumSq += s * s;
+      count++;
+    }
+
+    const rmsVal = count > 0 ? Math.sqrt(sumSq / count) : 0;
+    // Blend peak + RMS so transients remain legible while sustained loudness stays clear
+    const blended = barPeak * 0.65 + rmsVal * 0.55;
+    peaks[b] = blended;
+    if (blended > globalMax) globalMax = blended;
+  }
+
+  if (globalMax < 1e-4) return null;
+  const norm = 1 / Math.max(globalMax, 0.12);
+  for (let b = 0; b < bars; b++) {
+    peaks[b] = clamp(peaks[b] * norm, 0, 1);
+  }
+  return peaks;
+}
+
+/**
+ * Downsamples an already-analyzed offline AudioAnalysisTrack into a timeline waveform array [0..1]
+ * aligned to the scene's active duration (used for >120s sequences or unplayed audio tracks).
+ */
+export function extractWaveformFromTrack(
+  track: AudioAnalysisTrack,
+  durationSec: number,
+  barCount = 180
+): Float32Array | null {
+  const dur = Math.max(0.05, Number.isFinite(durationSec) ? durationSec : track.duration);
+  const bars = Math.max(16, Math.min(512, Math.floor(barCount)));
+  if (track.frameCount === 0 || track.duration <= 0) return null;
+
+  const peaks = new Float32Array(bars);
+  let globalMax = 0;
+
+  for (let b = 0; b < bars; b++) {
+    const t0 = (b / bars) * dur;
+    const t1 = ((b + 1) / bars) * dur;
+    if (t0 >= track.duration) {
+      peaks[b] = 0;
+      continue;
+    }
+    const i0 = clamp(Math.floor(t0 * track.hopFps), 0, track.frameCount - 1);
+    const i1 = clamp(Math.max(i0 + 1, Math.ceil(Math.min(t1, track.duration) * track.hopFps)), i0 + 1, track.frameCount);
+    let maxVal = 0;
+    for (let i = i0; i < i1; i++) {
+      const v = track.peak[i] * 0.6 + track.rms[i] * 0.4;
+      if (v > maxVal) maxVal = v;
+    }
+    peaks[b] = maxVal;
+    if (maxVal > globalMax) globalMax = maxVal;
+  }
+
+  if (globalMax < 1e-4) return null;
+  const norm = 1 / Math.max(globalMax, 0.12);
+  for (let b = 0; b < bars; b++) {
+    peaks[b] = clamp(peaks[b] * norm, 0, 1);
+  }
+  return peaks;
+}
+
+/**
  * Manages cached deterministic offline audio analysis tracks across preview and export.
  */
 export class AudioAnalysisManager {
@@ -326,6 +423,10 @@ export class AudioAnalysisManager {
     }
     this.notifyReady();
     return track;
+  }
+
+  getPrimaryTrack(sourceKey?: string): AudioAnalysisTrack | null {
+    return this.resolveTrack(sourceKey);
   }
 
   private resolveTrack(sourceKey?: string): AudioAnalysisTrack | null {

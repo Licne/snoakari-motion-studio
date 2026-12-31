@@ -16,6 +16,7 @@ import {
 } from '@snoakari/core';
 import { I18N, detectInitialLang, tLabel } from '../i18n/index.js';
 import { studioEngine, type LoadedSceneRecord } from '../engine/controller.js';
+import { audioAudition } from '../engine/audioAudition.js';
 import { inferAssetKindFromFile, probeMediaFile } from '../utils/mediaProbe.js';
 import {
   computeResolution,
@@ -763,7 +764,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       if (activeSpec) {
         studioEngine.preloadPreviewMedia(activeSpec, nextParams);
       }
-      studioEngine.audio.invalidateCache();
+      studioEngine.invalidateAudioAndWaveform();
       studioEngine.markDirty();
       scheduleMemorySave(activeKey);
     },
@@ -786,7 +787,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         undoStack: s.undoStack.slice(0, -1),
         redoStack: [...s.redoStack.slice(-29), { ...s.params }]
       });
-      studioEngine.audio.invalidateCache();
+      studioEngine.invalidateAudioAndWaveform();
       studioEngine.markDirty();
       scheduleMemorySave(s.activeKey);
     },
@@ -800,7 +801,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         redoStack: s.redoStack.slice(0, -1),
         undoStack: [...s.undoStack.slice(-29), { ...s.params }]
       });
-      studioEngine.audio.invalidateCache();
+      studioEngine.invalidateAudioAndWaveform();
       studioEngine.markDirty();
       scheduleMemorySave(s.activeKey);
     },
@@ -830,7 +831,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       });
 
       void studioEngine.bridge.deleteSceneMemory(activeKey).catch(() => {});
-      studioEngine.audio.invalidateCache();
+      studioEngine.invalidateAudioAndWaveform(120);
       studioEngine.video.pauseAllPreview();
       studioEngine.replay(false);
     },
@@ -947,7 +948,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         exportRangeStart: clamp(get().exportRangeStart, 0, Math.max(0, clamped - 0.1)),
         exportRangeEnd: clamp(get().exportRangeEnd, 0.1, clamped)
       });
-      studioEngine.audio.invalidateCache();
+      studioEngine.invalidateAudioAndWaveform(260);
       studioEngine.clampCurrentTimeToDuration(clamped);
       if (get().activeKey) scheduleMemorySave(get().activeKey!);
     },
@@ -973,16 +974,29 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     },
 
     setSfxEnabled(sfxEnabled) {
-      set({ sfxEnabled });
-      if (!sfxEnabled) studioEngine.audio.stop();
-      else if (studioEngine.isPlaying()) void studioEngine.playAudioFrom(studioEngine.getCurrentTime());
+      const nextVol = sfxEnabled && get().sfxVolume <= 0.001 ? 0.8 : get().sfxVolume;
+      set({ sfxEnabled, sfxVolume: nextVol });
+      if (!sfxEnabled) {
+        studioEngine.audio.stop();
+      } else {
+        studioEngine.audio.setVolume(nextVol);
+        if (studioEngine.isPlaying()) void studioEngine.playAudioFrom(studioEngine.getCurrentTime());
+      }
       persistPrefs();
     },
 
     setSfxVolume(sfxVolume) {
       const vol = clamp(sfxVolume, 0, 1);
-      set({ sfxVolume: vol });
-      studioEngine.audio.setVolume(vol);
+      const wasMuted = !get().sfxEnabled;
+      const nextEnabled = vol > 0 ? true : get().sfxEnabled;
+      set({ sfxVolume: vol, sfxEnabled: nextEnabled });
+      if (vol <= 0) {
+        studioEngine.audio.stop();
+      } else if (wasMuted && studioEngine.isPlaying()) {
+        void studioEngine.playAudioFrom(studioEngine.getCurrentTime());
+      } else {
+        studioEngine.audio.setVolume(vol);
+      }
       persistPrefs();
     },
 
@@ -1310,6 +1324,9 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
     async deleteResource(record) {
       try {
+        if (audioAudition.isActiveRef(record.ref)) {
+          audioAudition.stop();
+        }
         await studioEngine.bridge.deleteAsset(record.id, record.scope === 'project' ? record.projectId : null);
         set(st => ({ assets: st.assets.filter(a => a.ref !== record.ref) }));
         get().showToast(I18N[get().lang].resourceDeleted(record.name));
@@ -1397,7 +1414,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       scheduleMemorySave(s.activeKey);
       persistPrefs();
       studioEngine.syncCanvasBackingSize();
-      studioEngine.audio.invalidateCache();
+      studioEngine.invalidateAudioAndWaveform(120);
       studioEngine.replay(true);
     },
 

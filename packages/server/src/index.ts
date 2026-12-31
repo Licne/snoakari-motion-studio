@@ -22,6 +22,7 @@ import { exportModularPack, importModularPack, type PackExportOptions } from './
 import { FfmpegManager, type FfmpegInstallMethod } from './ffmpeg.js';
 import { ExportJobManager, revealPathInOsExplorer, type ExportFormat } from './exports.js';
 import { AgentBridgeManager } from './agent.js';
+import { ServerAudioAnalyzer, type AudioAnalyzeOptions } from './audioAnalysis.js';
 
 const paths = resolveWorkspacePaths();
 const projectStore = new ProjectStore(paths);
@@ -48,6 +49,7 @@ const ffmpegManager = new FfmpegManager(paths, presetStore, () => {
 });
 const exportManager = new ExportJobManager(paths, ffmpegManager);
 const agentBridge = new AgentBridgeManager(paths);
+const audioAnalyzer = new ServerAudioAnalyzer(ffmpegManager);
 
 const watcher = chokidar.watch([paths.commonClips, paths.projects], {
   ignoreInitial: true,
@@ -213,6 +215,105 @@ app.post('/api/agent/commands/:reqId/result', async c => {
 
 app.get('/api/capabilities', c => {
   return c.json(ffmpegManager.getCapabilities());
+});
+
+// ---------------------------------------------------------------------------
+// Deterministic Offline Audio Structure Analysis (BPM, Onsets, Sections, Silences)
+// ---------------------------------------------------------------------------
+app.post('/api/audio/analyze', async c => {
+  const contentType = c.req.header('content-type') || '';
+  const parseOpts = (raw: Record<string, unknown>): AudioAnalyzeOptions => ({
+    startSec: raw.startSec !== undefined && raw.startSec !== '' ? Number(raw.startSec) : undefined,
+    endSec: raw.endSec !== undefined && raw.endSec !== '' ? Number(raw.endSec) : undefined,
+    maxDurationSec:
+      raw.maxDurationSec !== undefined && raw.maxDurationSec !== '' ? Number(raw.maxDurationSec) : undefined,
+    maxOnsets: raw.maxOnsets !== undefined && raw.maxOnsets !== '' ? Number(raw.maxOnsets) : undefined,
+    minOnsetGapSec:
+      raw.minOnsetGapSec !== undefined && raw.minOnsetGapSec !== '' ? Number(raw.minOnsetGapSec) : undefined,
+    silenceDb: raw.silenceDb !== undefined && raw.silenceDb !== '' ? Number(raw.silenceDb) : undefined,
+    minSilenceSec:
+      raw.minSilenceSec !== undefined && raw.minSilenceSec !== '' ? Number(raw.minSilenceSec) : undefined,
+    curvePoints: raw.curvePoints !== undefined && raw.curvePoints !== '' ? Number(raw.curvePoints) : undefined
+  });
+
+  try {
+    if (contentType.includes('multipart/form-data')) {
+      const form = await c.req.formData();
+      const file = form.get('file');
+      if (!(file instanceof File)) {
+        return c.json({ ok: false, error: 'Missing audio file in multipart form' }, 400);
+      }
+      const ext = path.extname(file.name || '').toLowerCase() || '.bin';
+      const safeExt = /^\.[a-z0-9]{1,8}$/.test(ext) ? ext : '.bin';
+      fs.mkdirSync(paths.snapshots, { recursive: true });
+      const tmpPath = assertInsideDir(
+        paths.snapshots,
+        path.join(paths.snapshots, `.tmp_analyze_${Date.now()}_${Math.random().toString(36).slice(2, 8)}${safeExt}`)
+      );
+
+      try {
+        const bytes = Buffer.from(await file.arrayBuffer());
+        await fs.promises.writeFile(tmpPath, bytes);
+        const rawOpts: Record<string, unknown> = {};
+        for (const key of [
+          'startSec',
+          'endSec',
+          'maxDurationSec',
+          'maxOnsets',
+          'minOnsetGapSec',
+          'silenceDb',
+          'minSilenceSec',
+          'curvePoints'
+        ]) {
+          const val = form.get(key);
+          if (val !== null) rawOpts[key] = String(val);
+        }
+        const report = await audioAnalyzer.analyzeFile(tmpPath, file.name || 'upload', parseOpts(rawOpts));
+        return c.json({ ok: true, analysis: report });
+      } finally {
+        try {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const ref = typeof body.ref === 'string' ? body.ref.trim() : '';
+    if (!ref) {
+      return c.json({ ok: false, error: 'Missing `ref` (e.g. asset://project/<id>/<assetId> or asset://common/<assetId>)' }, 400);
+    }
+    const record = assetStore.getByRef(ref);
+    if (!record) {
+      return c.json({ ok: false, error: `Resource not found: ${ref}` }, 404);
+    }
+    if (record.kind !== 'audio' && record.kind !== 'video') {
+      return c.json({ ok: false, error: `Resource "${ref}" is kind "${record.kind}", expected "audio" or "video"` }, 400);
+    }
+    const absPath = assetStore.getFilePath(record);
+    const report = await audioAnalyzer.analyzeFile(absPath, record.ref, parseOpts(body), `${record.hash}:${record.id}`);
+    return c.json({
+      ok: true,
+      resource: {
+        ref: record.ref,
+        name: record.name,
+        kind: record.kind,
+        size: record.size
+      },
+      analysis: report
+    });
+  } catch (err) {
+    const code = err instanceof Error && 'code' in err ? String((err as { code?: string }).code) : undefined;
+    return c.json(
+      {
+        ok: false,
+        needs_ffmpeg: code === 'NEEDS_FFMPEG',
+        error: err instanceof Error ? err.message : String(err)
+      },
+      code === 'NEEDS_FFMPEG' ? 422 : 500
+    );
+  }
 });
 
 app.post('/api/tools/ffmpeg/reprobe', c => {

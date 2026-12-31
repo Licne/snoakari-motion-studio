@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import * as Popover from '@radix-ui/react-popover';
 import {
   Camera,
   ChevronLeft,
@@ -9,6 +10,9 @@ import {
   Play,
   Repeat,
   RotateCcw,
+  Volume1,
+  Volume2,
+  VolumeX,
   ZoomIn,
   ZoomOut
 } from 'lucide-react';
@@ -72,6 +76,10 @@ export const StageArea: React.FC = () => {
   const exportRangeEnd = useStudioStore(s => s.exportRangeEnd);
   const setExportRangeEnabled = useStudioStore(s => s.setExportRangeEnabled);
   const setExportRange = useStudioStore(s => s.setExportRange);
+  const sfxEnabled = useStudioStore(s => s.sfxEnabled);
+  const setSfxEnabled = useStudioStore(s => s.setSfxEnabled);
+  const sfxVolume = useStudioStore(s => s.sfxVolume);
+  const setSfxVolume = useStudioStore(s => s.setSfxVolume);
   const exportStillPng = useStudioStore(s => s.exportStillPng);
   const playing = useStudioStore(s => s.playing);
   const exportFps = useStudioStore(s => s.exportFps);
@@ -88,6 +96,8 @@ export const StageArea: React.FC = () => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sliderRef = useRef<HTMLInputElement | null>(null);
+  const waveformCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scrubberWrapRef = useRef<HTMLDivElement | null>(null);
   const timeReadoutRef = useRef<HTMLSpanElement | null>(null);
   const renderMsRef = useRef<HTMLSpanElement | null>(null);
   const shotReadoutRef = useRef<HTMLSpanElement | null>(null);
@@ -101,12 +111,15 @@ export const StageArea: React.FC = () => {
     oy: 0
   });
   const [isDropOver, setIsDropOver] = useState(false);
+  const [waveform, setWaveform] = useState<Float32Array | null>(null);
 
   const t = I18N[lang];
   const activeRec = findLoadedClip(scenes, activeKey);
   const activeSpec = activeRec?.spec ?? null;
   const activeTitle = activeSpec ? tLabel(activeSpec.meta.name, lang) || activeRec?.info.id : '—';
   const sequenceShots = activeSpec?.sequence?.shots ?? [];
+  const isMuted = !sfxEnabled || sfxVolume <= 0.001;
+  const effectiveVolPct = isMuted ? 0 : Math.round(sfxVolume * 100);
 
   // Mount canvas to engine once
   useEffect(() => {
@@ -115,6 +128,61 @@ export const StageArea: React.FC = () => {
       studioEngine.attachCanvas(null, null);
     };
   }, []);
+
+  // Subscribe to timeline waveform peaks (fires only on scene/param/duration change, 0 calls during 60fps playback)
+  useEffect(() => {
+    return studioEngine.subscribeWaveform(peaks => {
+      setWaveform(peaks);
+    });
+  }, []);
+
+  // Paint waveform canvas only when peaks, mute state, or scrubber width changes
+  useEffect(() => {
+    const cv = waveformCanvasRef.current;
+    const host = scrubberWrapRef.current;
+    if (!cv || !host || !waveform || waveform.length === 0) return;
+
+    const draw = () => {
+      const rect = host.getBoundingClientRect();
+      const cssW = Math.max(40, Math.floor(rect.width));
+      const cssH = Math.max(16, Math.floor(rect.height));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const bw = Math.floor(cssW * dpr);
+      const bh = Math.floor(cssH * dpr);
+      if (cv.width !== bw || cv.height !== bh) {
+        cv.width = bw;
+        cv.height = bh;
+      }
+      const ctx = cv.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      const midY = cssH * 0.5;
+      // Subtle center rail
+      ctx.fillStyle = 'rgba(139, 144, 160, 0.16)';
+      ctx.fillRect(0, midY - 0.5, cssW, 1);
+
+      const count = waveform.length;
+      const step = cssW / count;
+      const barW = Math.max(1, Math.min(2.5, step * 0.68));
+      const maxHalfH = Math.max(2, cssH * 0.44);
+
+      ctx.fillStyle = isMuted ? 'rgba(139, 144, 160, 0.25)' : 'rgba(129, 140, 248, 0.52)';
+      for (let i = 0; i < count; i++) {
+        const amp = waveform[i];
+        if (amp < 0.015) continue;
+        const h = Math.max(1.5, amp * maxHalfH);
+        const x = i * step + (step - barW) * 0.5;
+        ctx.fillRect(x, midY - h, barW, h * 2);
+      }
+    };
+
+    draw();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(draw) : null;
+    if (ro) ro.observe(host);
+    return () => ro?.disconnect();
+  }, [waveform, isMuted]);
 
   // Transient 60fps timeline subscription (ZERO React re-renders during playback)
   useEffect(() => {
@@ -461,7 +529,7 @@ export const StageArea: React.FC = () => {
         className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-[#252832] bg-[#111216] px-3 py-2 select-none"
       >
         {/* Transport Controls */}
-        <div className="flex shrink-0 flex-wrap items-center gap-1">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
           <button
             type="button"
             disabled={isExporting}
@@ -568,10 +636,108 @@ export const StageArea: React.FC = () => {
               A-B
             </button>
           </div>
+
+          {/* Quick Mute + Volume Popover */}
+          <div className="inline-flex items-center rounded-md border border-[#252832] bg-[#17191f] p-0.5">
+            <button
+              type="button"
+              onClick={() => setSfxEnabled(isMuted)}
+              title={isMuted ? t.unmuteAudioTip : t.muteAudioTip}
+              aria-label={isMuted ? t.unmuteAudioTip : t.muteAudioTip}
+              className={`inline-flex h-5 w-6 items-center justify-center rounded transition ${
+                isMuted
+                  ? 'bg-red-500/18 text-red-300 hover:bg-red-500/28'
+                  : 'text-[#9ea3b4] hover:bg-[#252832] hover:text-white'
+              }`}
+            >
+              {isMuted ? (
+                <VolumeX className="h-3.5 w-3.5" />
+              ) : sfxVolume < 0.5 ? (
+                <Volume1 className="h-3.5 w-3.5" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" />
+              )}
+            </button>
+
+            <Popover.Root>
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  title={t.volumePopoverTitle}
+                  className={`tabular-nums inline-flex h-5 min-w-[2.1rem] items-center justify-center rounded px-1 font-mono text-[0.6875rem] transition ${
+                    isMuted
+                      ? 'text-[#6f7588] hover:text-[#c7cbd8]'
+                      : 'text-[#9ea3b4] hover:bg-[#252832] hover:text-white'
+                  }`}
+                >
+                  {effectiveVolPct}%
+                </button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  side="top"
+                  align="center"
+                  sideOffset={8}
+                  className="z-[10040] w-52 rounded-lg border border-[#343846] bg-[#14161c] p-3 text-xs text-[#eceef4] shadow-2xl outline-none"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="font-medium text-[#d6d9e4]">{t.volumePopoverTitle}</span>
+                    <span className="tabular-nums font-mono text-[#a5b4fc]">{effectiveVolPct}%</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSfxEnabled(isMuted)}
+                      title={isMuted ? t.unmuteAudioTip : t.muteAudioTip}
+                      className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border transition ${
+                        isMuted
+                          ? 'border-red-500/40 bg-red-500/15 text-red-300'
+                          : 'border-[#252832] bg-[#1a1d25] text-[#c7cbd8] hover:text-white'
+                      }`}
+                    >
+                      {isMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                    </button>
+                    <input
+                      type="range"
+                      className="studio-range flex-1"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={isMuted ? 0 : sfxVolume}
+                      aria-label={t.volumePopoverTitle}
+                      onChange={e => setSfxVolume(parseFloat(e.target.value))}
+                    />
+                  </div>
+                  <div className="mt-2.5 grid grid-cols-4 gap-1">
+                    {[0, 0.5, 0.8, 1].map(preset => {
+                      const active = (preset === 0 && isMuted) || (!isMuted && Math.abs(sfxVolume - preset) < 0.02);
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => {
+                            if (preset === 0) setSfxEnabled(false);
+                            else setSfxVolume(preset);
+                          }}
+                          className={`tabular-nums rounded border py-0.5 font-mono text-[0.6875rem] transition ${
+                            active
+                              ? 'border-[#6366f1]/60 bg-[#6366f1]/22 text-[#c7d2fe]'
+                              : 'border-[#252832] bg-[#17191f] text-[#8b90a0] hover:text-white'
+                          }`}
+                        >
+                          {Math.round(preset * 100)}%
+                        </button>
+                      );
+                    })}
+                  </div>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
+          </div>
         </div>
 
         {/* Scrubber + Optional Sequence Shot Strip */}
-        <div className="flex min-w-[10rem] flex-1 flex-col gap-1 px-1">
+        <div className="flex min-w-[8rem] flex-1 flex-col gap-1 px-1">
           <div className="flex items-center justify-between gap-2 text-xs text-[#8b90a0]">
             <div className="flex items-center gap-2">
               <span ref={timeReadoutRef} className="tabular-nums font-mono text-[#d6d9e4]">
@@ -629,11 +795,27 @@ export const StageArea: React.FC = () => {
             </div>
           )}
 
-          <div className="relative flex items-center">
+          <div
+            ref={scrubberWrapRef}
+            className={`relative flex items-center ${
+              waveform ? 'h-7 overflow-hidden rounded border border-[#252832]/85 bg-[#0c0d10]/90' : 'h-4'
+            }`}
+          >
+            {waveform && (
+              <canvas
+                ref={waveformCanvasRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 h-full w-full"
+              />
+            )}
             {exportRangeEnabled && (
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 h-1.5 -translate-y-1/2 rounded-full bg-[#6366f1]/55"
+                className={`pointer-events-none absolute ${
+                  waveform
+                    ? 'inset-y-0 border-x border-[#818cf8]/75 bg-[#6366f1]/22'
+                    : 'top-1/2 h-1.5 -translate-y-1/2 rounded-full bg-[#6366f1]/55'
+                }`}
                 style={{
                   left: `${rangeStartPct}%`,
                   width: `${Math.max(1, rangeEndPct - rangeStartPct)}%`
@@ -643,7 +825,7 @@ export const StageArea: React.FC = () => {
             <input
               ref={sliderRef}
               type="range"
-              className="studio-range relative z-10"
+              className={`studio-range relative z-10 ${waveform ? 'studio-range-wave' : ''}`}
               min={0}
               max={duration.toFixed(2)}
               step={0.01}

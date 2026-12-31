@@ -15,6 +15,8 @@ import {
   exportStillPngToDisk,
   exportWavToDisk,
   exportWebmToDisk,
+  extractWaveformFromAudioBuffer,
+  extractWaveformFromTrack,
   type AgentSnapshotFrameMetric,
   type AgentSnapshotRequest,
   type AssetRecord,
@@ -38,6 +40,7 @@ import {
 } from '@snoakari/core';
 import { BG_EXPORT_FILLS } from '../i18n/index.js';
 import { HttpStudioBridge } from '../bridge/httpBridge.js';
+import { audioAudition } from './audioAudition.js';
 
 export interface LoadedSceneRecord {
   info: SceneEntryInfo;
@@ -162,6 +165,10 @@ export class StudioEngineController {
   private timelineListeners = new Set<TimelineListener>();
   private playingListeners = new Set<PlayingChangeListener>();
   private diagnosticListeners = new Set<DiagnosticListener>();
+  private waveformListeners = new Set<(peaks: Float32Array | null) => void>();
+  private waveformPeaks: Float32Array | null = null;
+  private waveformTimer: ReturnType<typeof setTimeout> | null = null;
+  private waveformToken = 0;
   private loadedFonts = new Set<string>();
 
   constructor(bridge?: StudioBridge) {
@@ -175,11 +182,19 @@ export class StudioEngineController {
     this.host = new SceneHost(this.media, this.video, this.subtitles, this.audioAnalysis);
     this.audio = new LiveAudioPlayer(this.media);
 
+    // Coordinate mutual exclusion between Stage playback and Resource/Inspector audition
+    audioAudition.setOnBeforePlay(() => this.pause());
+
     // Re-render 1 frame whenever an async image, video frame, subtitle, or audio analysis finishes
     this.media.onImageLoaded(() => this.markDirty());
     this.video.onFrameReady(() => this.markDirty());
     this.subtitles.onSubtitleLoaded(() => this.markDirty());
-    this.audioAnalysis.onAnalysisReady(() => this.markDirty());
+    this.audioAnalysis.onAnalysisReady(() => {
+      this.markDirty();
+      if (!this.waveformPeaks || (this.accessor && this.accessor.getDuration() > 120)) {
+        this.scheduleWaveformRefresh(60);
+      }
+    });
     this.host.onError(err => {
       for (const cb of this.diagnosticListeners) cb(err);
     });
@@ -216,6 +231,70 @@ export class StudioEngineController {
   subscribeDiagnostics(cb: DiagnosticListener): () => void {
     this.diagnosticListeners.add(cb);
     return () => this.diagnosticListeners.delete(cb);
+  }
+
+  subscribeWaveform(cb: (peaks: Float32Array | null) => void): () => void {
+    this.waveformListeners.add(cb);
+    cb(this.waveformPeaks);
+    return () => this.waveformListeners.delete(cb);
+  }
+
+  private setWaveformPeaks(peaks: Float32Array | null): void {
+    this.waveformPeaks = peaks;
+    for (const cb of this.waveformListeners) cb(peaks);
+  }
+
+  invalidateAudioAndWaveform(debounceMs = 260): void {
+    this.audio.invalidateCache();
+    this.scheduleWaveformRefresh(debounceMs);
+  }
+
+  scheduleWaveformRefresh(debounceMs = 240): void {
+    if (this.waveformTimer) {
+      clearTimeout(this.waveformTimer);
+      this.waveformTimer = null;
+    }
+    const token = ++this.waveformToken;
+    const run = async () => {
+      this.waveformTimer = null;
+      if (token !== this.waveformToken || this.isExporting) return;
+      const scene = this.host.getActiveScene();
+      if (!scene || !this.accessor) {
+        this.setWaveformPeaks(null);
+        return;
+      }
+
+      const duration = this.accessor.getDuration();
+      const params = { ...this.accessor.getParams() };
+      const hasSchedule =
+        typeof scene.scheduleAudio === 'function' || typeof scene.scheduleAudioWindow === 'function';
+
+      let peaks: Float32Array | null = null;
+      if (hasSchedule && duration <= 120) {
+        const audioDataSources = this.collectAudioDataSources(scene, params);
+        const buf = await this.audio.preRenderBuffer(scene, duration, params, audioDataSources);
+        if (token !== this.waveformToken) return;
+        if (buf) {
+          peaks = extractWaveformFromAudioBuffer(buf, 180);
+        }
+      }
+
+      if (!peaks) {
+        const primaryTrack = this.audioAnalysis.getPrimaryTrack();
+        if (primaryTrack) {
+          peaks = extractWaveformFromTrack(primaryTrack, duration, 180);
+        }
+      }
+
+      if (token !== this.waveformToken) return;
+      this.setWaveformPeaks(peaks);
+    };
+
+    if (debounceMs <= 0) {
+      void run();
+    } else {
+      this.waveformTimer = setTimeout(() => void run(), debounceMs);
+    }
   }
 
   private emitTimeline(): void {
@@ -478,6 +557,7 @@ export class StudioEngineController {
   }
 
   replay(withAudio = true): void {
+    audioAudition.stop();
     const duration = this.accessor?.getDuration() ?? 5;
     const range = this.accessor?.getPlaybackRange();
     const useRange = Boolean(range?.enabled && range.end > range.start + 0.05);
@@ -497,6 +577,7 @@ export class StudioEngineController {
   }
 
   resume(): void {
+    audioAudition.stop();
     const duration = this.accessor?.getDuration() ?? 5;
     const range = this.accessor?.getPlaybackRange();
     const useRange = Boolean(range?.enabled && range.end > range.start + 0.05);
@@ -541,6 +622,7 @@ export class StudioEngineController {
     const { width, height } = this.accessor?.getLogicalSize() ?? { width: 1920, height: 1080 };
     this.audio.stop();
     this.audio.invalidateCache();
+    this.setWaveformPeaks(null);
     this.video.pauseAllPreview();
     await this.host.mountScene(spec, width, height);
     if (!preserveTime) {
@@ -552,6 +634,7 @@ export class StudioEngineController {
     this.syncCanvasBackingSize();
     this.markDirty();
     this.emitTimeline();
+    this.scheduleWaveformRefresh(90);
   }
 
   async loadSceneEntry(info: SceneEntryInfo, cacheBust?: number): Promise<SceneSpec | null> {
@@ -638,6 +721,7 @@ export class StudioEngineController {
     this.isExporting = true;
     const prevPlaying = this.playing;
     const prevTime = this.currentTime;
+    audioAudition.stop();
     this.pause();
 
     const mode = overrides?.bgMode ?? this.accessor.getBgMode();

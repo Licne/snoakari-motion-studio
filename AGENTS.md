@@ -12,6 +12,7 @@
   - 所有持久化/资源/项目/导出交互必须经 `StudioBridge` 抽象层；**严禁**退回 `localStorage` 存资源/预设。
   - **严禁**将 60fps `currentTime` 塞入 React state；保持 `controller.ts` 的 **Dirty-Flag 按需渲染**（暂停态 0 帧空转）与时间轴瞬态订阅。
 - **核心北极星原则（不可动摇）**：最大化释放 AI 自身的绘制代码与审美能力——`defineScene` / `defineSequence` 保持极致精简，不强迫 AI 手动维护项目配置或资源路径；项目/片段/双层资源规划复杂度由 Server + `studio-cli` + Studio UI 吸收。
+- **全局开发思维（Holistic Engineering）**：开发或改造任何新功能前，必须站在项目全局审视——统筹 `@snoakari/core` / `@snoakari/server` / `@snoakari/studio` / `studio-cli` / Skill 与冷启动流程（如新设备 `start.bat` 无需预编译 `dist`），评估对长视频分块、音质透明性、Dirty-Flag 性能、安全边界及 AI 创造力的联动影响，避免局部补丁引发副作用或体验割裂。
 - **`workspace/projects/` & `workspace/common/`**：对称模块化存储（项目内含 `clips/<id>/.studio/` 与专属 `resources/`；公共区放未归属片段与全局复用资源）；AI 创作片段保持原生 Canvas 2D / WebGL2 / Web Audio 零框架束缚。
 - **导出底线**：坚持 GPU Alpha 拆分、WebCodecs 硬件优先、流式写盘、`MessageChannel`/Worker 防后台降频与 `t = 0` 音画精确对齐；严禁退回 CPU `getImageData` 像素循环或浏览器 Blob 全量下载。
 

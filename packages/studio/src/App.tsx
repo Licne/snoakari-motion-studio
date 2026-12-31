@@ -133,6 +133,10 @@ export const App: React.FC = () => {
         const rates: PlaybackRate[] = [0.25, 0.5, 1, 1.5, 2];
         const idx = rates.indexOf(st.playbackRate);
         if (idx >= 0 && idx < rates.length - 1) st.setPlaybackRate(rates[idx + 1]);
+      } else if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        const isMutedNow = !st.sfxEnabled || st.sfxVolume <= 0.001;
+        st.setSfxEnabled(isMutedNow);
       } else if (e.code === 'Escape' && st.obsMode) {
         setObsMode(false);
       }

@@ -29,6 +29,24 @@ export class LiveAudioPlayer {
     this.bufferCache = { key: '', buffer: null, promise: null };
   }
 
+  getCachedBuffer(scene: SceneSpec, duration: number, params: SceneParams): AudioBuffer | null {
+    if (duration > 120) return null;
+    const key = this.computeKey(scene, duration, params);
+    return this.bufferCache.key === key ? this.bufferCache.buffer : null;
+  }
+
+  async preRenderBuffer(
+    scene: SceneSpec,
+    duration: number,
+    params: SceneParams,
+    audioDataSources: string[]
+  ): Promise<AudioBuffer | null> {
+    if (typeof scene.scheduleAudio !== 'function' && typeof scene.scheduleAudioWindow !== 'function') {
+      return null;
+    }
+    return this.ensurePreRendered(scene, duration, params, audioDataSources);
+  }
+
   stop(): void {
     this.playToken++;
     if (this.activeMasterGain && this.liveCtx) {

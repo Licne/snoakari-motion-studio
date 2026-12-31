@@ -7,6 +7,7 @@
  *   node studio-cli.mjs clip create <id> [--name "Title"] [--project <projId>] [--template basic|shader|sequence]
  *   node studio-cli.mjs snapshot [scopeKey] [--frames 6] [--times 0.5,2,4] [--single <t|playhead>] [--bg checker|dark]
  *   node studio-cli.mjs live                                (current playhead, active clip, params & runtime errors)
+ *   node studio-cli.mjs audio analyze <asset://...|file>    (exact BPM, beats, ±16ms onsets, energy sections & silences)
  *   node studio-cli.mjs render [scopeKey] [--format mp4|webm|prores-mov|gif|png-still|png-sequence|wav] [--preset "..."]
  *   node studio-cli.mjs resources [--project <projId>] [--scope all|project|common] [--kind image|audio|video|font|subtitle]
  *   node studio-cli.mjs upload <file-path> [--project <projId>|common] [--kind auto|image|audio|video|font|subtitle]
@@ -479,16 +480,66 @@ async function cmdRender(positional, flags) {
   outJson(data);
 }
 
+async function cmdAudio(positional, flags) {
+  const sub = positional[1];
+  const target = sub === 'analyze' ? positional[2] || flags.ref || flags.file : sub || flags.ref || flags.file;
+  if (!target) {
+    outJson(
+      {
+        ok: false,
+        error:
+          'Missing audio target. Usage: audio analyze <asset://...|local-file> [--start S] [--end E] [--max-onsets N] [--min-gap S] [--silence-db -34]'
+      },
+      2
+    );
+  }
+
+  const opts = {
+    startSec: flags.start !== undefined ? Number(flags.start) : undefined,
+    endSec: flags.end !== undefined ? Number(flags.end) : undefined,
+    maxDurationSec: flags['max-duration'] !== undefined ? Number(flags['max-duration']) : undefined,
+    maxOnsets: flags['max-onsets'] !== undefined ? Number(flags['max-onsets']) : undefined,
+    minOnsetGapSec: flags['min-gap'] !== undefined ? Number(flags['min-gap']) : undefined,
+    silenceDb: flags['silence-db'] !== undefined ? Number(flags['silence-db']) : undefined,
+    minSilenceSec: flags['min-silence'] !== undefined ? Number(flags['min-silence']) : undefined,
+    curvePoints: flags['curve-points'] !== undefined ? Number(flags['curve-points']) : undefined
+  };
+
+  if (target.startsWith('asset://')) {
+    const data = await apiJson('/api/audio/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ref: target, ...opts })
+    });
+    outJson(data);
+  }
+
+  const abs = path.resolve(target);
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+    outJson({ ok: false, error: `File not found: ${abs}` }, 2);
+  }
+  const ext = path.extname(abs).toLowerCase();
+  const mime = EXT_TO_MIME[ext] || 'application/octet-stream';
+  const form = new FormData();
+  form.append('file', new Blob([fs.readFileSync(abs)], { type: mime }), path.basename(abs));
+  for (const [k, v] of Object.entries(opts)) {
+    if (v !== undefined && Number.isFinite(v)) form.append(k, String(v));
+  }
+  const data = await apiJson('/api/audio/analyze', { method: 'POST', body: form });
+  outJson(data);
+}
+
 const { positional, flags } = parseArgs(process.argv.slice(2));
 const cmd = positional[0];
 
 if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
-  console.log(`SnoAkari Motion Studio CLI (v1.4)
-Creative Essentials & Visual Self-Check:
+  console.log(`SnoAkari Motion Studio CLI (v1.5)
+Creative Essentials, Visual & Audio Self-Check:
   health                                        Check API status, connected Studio tabs & FFmpeg support
   clip create <id> [--project <p>] [--template] Create a clip scaffold and return its index.ts path
   snapshot [scopeKey] [--frames 6] [--times ..] Render a visual contact-sheet (or --single <t|playhead>) PNG
   live | diagnostics                            Read live Studio playhead, active params & runtime/WebGL errors
+  audio analyze <asset://...|file> [flags]      Extract BPM, beats, ±16ms onsets, energy sections & silences
   render [scopeKey] [--format mp4|gif|...]      Trigger GPU render export from CLI into workspace/exports/
   resources [--project <p>] [--kind <k>]        List project & common resources with asset:// refs
   upload <file> [--project <p>|common]          Upload local image/video/audio/font/subtitle resource
@@ -551,6 +602,9 @@ switch (cmd) {
     break;
   case 'render':
     await cmdRender(positional, flags);
+    break;
+  case 'audio':
+    await cmdAudio(positional, flags);
     break;
   default:
     outJson({ ok: false, error: `Unknown command: ${cmd}. Run with --help for usage.` }, 2);
