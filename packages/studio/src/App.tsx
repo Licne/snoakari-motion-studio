@@ -14,6 +14,7 @@ import { ProjectModal } from './components/ProjectModal.js';
 import { ClipCreateModal } from './components/ClipCreateModal.js';
 import { PackModal } from './components/PackModal.js';
 import { CommandPalette } from './components/CommandPalette.js';
+import { SettingsModal } from './components/SettingsModal.js';
 import { SplashOverlay } from './components/SplashOverlay.js';
 
 declare global {
@@ -27,6 +28,7 @@ export const App: React.FC = () => {
   const syncWorkspaceFromServer = useStudioStore(s => s.syncWorkspaceFromServer);
   const hotReloadScene = useStudioStore(s => s.hotReloadScene);
   const lang = useStudioStore(s => s.lang);
+  const uiScale = useStudioStore(s => s.uiScale);
   const obsMode = useStudioStore(s => s.obsMode);
   const setObsMode = useStudioStore(s => s.setObsMode);
   const setLeftWidth = useStudioStore(s => s.setLeftWidth);
@@ -49,6 +51,10 @@ export const App: React.FC = () => {
   }, [lang]);
 
   useEffect(() => {
+    document.documentElement.style.setProperty('--ui-scale', String(uiScale));
+  }, [uiScale]);
+
+  useEffect(() => {
     document.body.classList.toggle('obs-mode', obsMode);
     if (obsMode) {
       setShowObsToast(true);
@@ -67,6 +73,13 @@ export const App: React.FC = () => {
         e.preventDefault();
         const st = useStudioStore.getState();
         st.setCommandPaletteOpen(!st.commandPaletteOpen);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        e.preventDefault();
+        const st = useStudioStore.getState();
+        st.setSettingsModalOpen(!st.settingsModalOpen);
         return;
       }
 
@@ -143,8 +156,10 @@ export const App: React.FC = () => {
   const startResizeLeft = (e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startW = useStudioStore.getState().leftWidth;
-    const onMove = (ev: MouseEvent) => setLeftWidth(startW + (ev.clientX - startX));
+    const st = useStudioStore.getState();
+    const startW = st.leftWidth;
+    const scale = st.uiScale || 1;
+    const onMove = (ev: MouseEvent) => setLeftWidth(startW + (ev.clientX - startX) / scale);
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
@@ -156,8 +171,10 @@ export const App: React.FC = () => {
   const startResizeRight = (e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startW = useStudioStore.getState().rightWidth;
-    const onMove = (ev: MouseEvent) => setRightWidth(startW - (ev.clientX - startX));
+    const st = useStudioStore.getState();
+    const startW = st.rightWidth;
+    const scale = st.uiScale || 1;
+    const onMove = (ev: MouseEvent) => setRightWidth(startW - (ev.clientX - startX) / scale);
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
@@ -226,6 +243,7 @@ export const App: React.FC = () => {
         <ClipCreateModal />
         <PackModal />
         <CommandPalette />
+        <SettingsModal />
       </div>
     </ErrorBoundary>
   );

@@ -1,16 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { assertInsideDir, sanitizeFileName, type WorkspacePaths } from './paths.js';
+import type { FfmpegManager, ServerCapabilities } from './ffmpeg.js';
 
 export type ExportFormat = 'mp4' | 'webm' | 'prores-mov' | 'png-sequence' | 'wav';
-
-export interface ServerCapabilities {
-  ffmpegAvailable: boolean;
-  ffmpegVersion?: string;
-  proresSupported: boolean;
-}
+export type { ServerCapabilities };
 
 export interface ExportFileItem {
   name: string;
@@ -41,44 +37,18 @@ interface ActiveExportJob {
   ffmpegStderr?: string;
 }
 
-function resolveFfmpegBin(): string {
-  return process.env.FFMPEG_PATH?.trim() || 'ffmpeg';
-}
-
-export function probeFfmpegCapabilities(): ServerCapabilities {
-  const bin = resolveFfmpegBin();
-  try {
-    const out = execFileSync(bin, ['-version'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 3000,
-      encoding: 'utf8'
-    });
-    const firstLine = (out || '').split(/\r?\n/)[0]?.trim() || 'ffmpeg';
-    return {
-      ffmpegAvailable: true,
-      ffmpegVersion: firstLine,
-      proresSupported: true
-    };
-  } catch {
-    return {
-      ffmpegAvailable: false,
-      proresSupported: false
-    };
-  }
-}
-
 export class ExportJobManager {
   private paths: WorkspacePaths;
+  private ffmpegManager: FfmpegManager;
   private jobs = new Map<string, ActiveExportJob>();
-  private capabilities: ServerCapabilities;
 
-  constructor(paths: WorkspacePaths) {
+  constructor(paths: WorkspacePaths, ffmpegManager: FfmpegManager) {
     this.paths = paths;
-    this.capabilities = probeFfmpegCapabilities();
+    this.ffmpegManager = ffmpegManager;
   }
 
   getCapabilities(): ServerCapabilities {
-    return this.capabilities;
+    return this.ffmpegManager.getCapabilities();
   }
 
   async startJob(req: {
@@ -94,8 +64,8 @@ export class ExportJobManager {
     outputPath: string;
     relativePath: string;
   }> {
-    if (req.format === 'prores-mov' && !this.capabilities.ffmpegAvailable) {
-      throw new Error('FFmpeg is not installed or not found on PATH (set FFMPEG_PATH to enable ProRes 4444 export).');
+    if (req.format === 'prores-mov' && !this.ffmpegManager.getCapabilities().ffmpegAvailable) {
+      throw new Error('FFmpeg is not installed or configured. Open Preferences to install or configure FFmpeg.');
     }
 
     fs.mkdirSync(this.paths.exports, { recursive: true });
@@ -143,7 +113,7 @@ export class ExportJobManager {
 
   private ensureProResFfmpegSpawned(job: ActiveExportJob): ChildProcess {
     if (job.ffmpegProc) return job.ffmpegProc;
-    const bin = resolveFfmpegBin();
+    const bin = this.ffmpegManager.getResolvedBin();
     const args: string[] = [
       '-y',
       '-f',
@@ -159,12 +129,22 @@ export class ExportJobManager {
       args.push('-i', job.tempAudioPath);
     }
     args.push(
+      '-vf',
+      'scale=out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int',
       '-c:v',
       'prores_ks',
       '-profile:v',
       '4444',
+      '-alpha_bits',
+      '16',
       '-pix_fmt',
       'yuva444p10le',
+      '-colorspace',
+      'bt709',
+      '-color_primaries',
+      'bt709',
+      '-color_trc',
+      'bt709',
       '-vendor',
       'apl0'
     );

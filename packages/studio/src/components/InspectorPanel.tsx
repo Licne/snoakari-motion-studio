@@ -87,7 +87,7 @@ export const InspectorPanel: React.FC = () => {
   return (
     <aside
       data-obs-hide="true"
-      style={{ width: rightWidth }}
+      style={{ width: `calc(${rightWidth}px * var(--ui-scale, 1))`, maxWidth: '44vw' }}
       className="flex h-full min-h-0 shrink-0 flex-col border-l border-[#252832] bg-[#111216]"
     >
       {/* Inspector Header */}
@@ -117,7 +117,7 @@ export const InspectorPanel: React.FC = () => {
             disabled={!activeSpec}
             onClick={() => void resetActiveParams()}
             title={t.resetDefaults}
-            className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] text-[#8b90a0] hover:bg-[#1b1d24] hover:text-white disabled:opacity-30"
+            className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-[#8b90a0] hover:bg-[#1b1d24] hover:text-white disabled:opacity-30"
           >
             <RotateCcw className="h-3 w-3" />
           </button>
@@ -230,7 +230,7 @@ export const InspectorPanel: React.FC = () => {
                     onClick={() =>
                       setCollapsedGroups(prev => ({ ...prev, [group.id]: !prev[group.id] }))
                     }
-                    className="flex w-full items-center justify-between px-2.5 py-2 text-[11px] font-semibold uppercase tracking-wider text-[#9ea3b4] hover:text-white"
+                    className="flex w-full items-center justify-between px-2.5 py-2 text-xs font-semibold uppercase tracking-wider text-[#9ea3b4] hover:text-white"
                   >
                     <span>{group.label}</span>
                     {isCollapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}

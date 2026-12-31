@@ -7,6 +7,7 @@ import {
   PanelLeft,
   PanelRight,
   Search,
+  Settings,
   Square
 } from 'lucide-react';
 import { I18N, RES_PRESETS, tLabel } from '../i18n/index.js';
@@ -37,6 +38,7 @@ export const Header: React.FC = () => {
   const setExportModalOpen = useStudioStore(s => s.setExportModalOpen);
   const cancelExport = useStudioStore(s => s.cancelExport);
   const setCommandPaletteOpen = useStudioStore(s => s.setCommandPaletteOpen);
+  const setSettingsModalOpen = useStudioStore(s => s.setSettingsModalOpen);
 
   const t = I18N[lang];
   const activeRec = findLoadedClip(scenes, activeKey);
@@ -101,7 +103,7 @@ export const Header: React.FC = () => {
             />
             <rect x="9.5" y="9.5" width="5" height="5" rx="1" transform="rotate(45 12 12)" fill="url(#snoakariGrad)" />
           </svg>
-          <span className="hidden text-[13.5px] font-semibold tracking-tight text-white sm:inline">SnoAkari</span>
+          <span className="hidden text-sm font-semibold tracking-tight text-white sm:inline">SnoAkari</span>
         </div>
 
         <span className="text-[#2f3340]">/</span>
@@ -110,7 +112,7 @@ export const Header: React.FC = () => {
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          className="flex min-w-0 max-w-[300px] items-center gap-1.5 rounded-md border border-[#252832] bg-[#17191f] px-2.5 py-1 text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white"
+          className="flex min-w-0 max-w-[22rem] items-center gap-1.5 rounded-md border border-[#252832] bg-[#17191f] px-2.5 py-1 text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white"
         >
           {activeProj ? (
             <Folder className="h-3.5 w-3.5 shrink-0 text-[#818cf8]" />
@@ -120,7 +122,7 @@ export const Header: React.FC = () => {
           <span className="truncate text-[#8b90a0]">{activeProj ? activeProj.name : t.commonArea}</span>
           <span className="text-[#4a4f60]">/</span>
           <span className="truncate font-medium text-white">{activeClipTitle}</span>
-          <kbd className="ml-1 hidden rounded border border-[#2e3240] bg-[#111216] px-1 py-0.5 font-mono text-[10px] text-[#7a8094] md:inline">
+          <kbd className="ml-1 hidden rounded border border-[#2e3240] bg-[#111216] px-1 py-0.5 font-mono text-[0.6875rem] text-[#7a8094] md:inline">
             Ctrl K
           </kbd>
           <Search className="ml-0.5 h-3 w-3 shrink-0 text-[#7a8094] md:hidden" />
@@ -148,7 +150,7 @@ export const Header: React.FC = () => {
               value={customW}
               aria-label="Width"
               onChange={e => setCustomResolution(parseInt(e.target.value, 10) || 1920, customH)}
-              className="h-7 w-16 rounded-md border border-[#252832] bg-[#0f1014] px-1.5 text-center font-mono text-[11.5px] text-white outline-none focus:border-[#6366f1]"
+              className="h-7 w-16 rounded-md border border-[#252832] bg-[#0f1014] px-1.5 text-center font-mono text-xs text-white outline-none focus:border-[#6366f1]"
             />
             <span>×</span>
             <input
@@ -159,11 +161,11 @@ export const Header: React.FC = () => {
               value={customH}
               aria-label="Height"
               onChange={e => setCustomResolution(customW, parseInt(e.target.value, 10) || 1080)}
-              className="h-7 w-16 rounded-md border border-[#252832] bg-[#0f1014] px-1.5 text-center font-mono text-[11.5px] text-white outline-none focus:border-[#6366f1]"
+              className="h-7 w-16 rounded-md border border-[#252832] bg-[#0f1014] px-1.5 text-center font-mono text-xs text-white outline-none focus:border-[#6366f1]"
             />
           </div>
         )}
-        <span className="tabular-nums rounded-full border border-[#252832] bg-[#17191f] px-2.5 py-0.5 font-mono text-[11px] text-[#8b90a0]">
+        <span className="tabular-nums rounded-full border border-[#252832] bg-[#17191f] px-2.5 py-0.5 font-mono text-xs text-[#8b90a0]">
           {locked ? `${logicalW}×${logicalH} · ${t.resLocked}` : `${logicalW}×${logicalH}`}
         </span>
       </div>
@@ -179,7 +181,7 @@ export const Header: React.FC = () => {
             >
               <span className="h-2 w-2 animate-pulse rounded-full bg-red-400" />
               <span className="tabular-nums font-mono font-semibold">{pct}%</span>
-              <span className="hidden font-mono text-[11px] text-[#a5b4fc] sm:inline">
+              <span className="hidden font-mono text-xs text-[#a5b4fc] sm:inline">
                 {exportProgress && exportProgress.fps > 0
                   ? `${exportProgress.fps.toFixed(1)}fps · ${exportProgress.etaSec.toFixed(0)}s`
                   : exportProgress?.phase}
@@ -216,7 +218,7 @@ export const Header: React.FC = () => {
           <span className="hidden xl:inline">{t.obsMode}</span>
         </button>
 
-        <div className="inline-flex rounded-md border border-[#252832] bg-[#0f1014] p-0.5 text-[11px]">
+        <div className="inline-flex rounded-md border border-[#252832] bg-[#0f1014] p-0.5 text-xs">
           <button
             type="button"
             onClick={() => setLang('en')}
@@ -236,6 +238,16 @@ export const Header: React.FC = () => {
             中
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setSettingsModalOpen(true)}
+          title={`${t.settingsTitle} (Ctrl+,)`}
+          aria-label={t.settingsTitle}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#252832] bg-[#17191f] text-[#a1a6b8] transition hover:border-[#3c4152] hover:text-white"
+        >
+          <Settings className="h-3.5 w-3.5" />
+        </button>
 
         <button
           type="button"

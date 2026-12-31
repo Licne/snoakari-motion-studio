@@ -22,7 +22,7 @@ export const LeftDock: React.FC = () => {
   return (
     <aside
       data-obs-hide="true"
-      style={{ width: leftWidth }}
+      style={{ width: `calc(${leftWidth}px * var(--ui-scale, 1))`, maxWidth: '42vw' }}
       className="flex h-full shrink-0 flex-col border-r border-[#252832] bg-[#111216] min-h-0"
     >
       <Tabs.Root
@@ -37,7 +37,7 @@ export const LeftDock: React.FC = () => {
           >
             <Film className="h-3.5 w-3.5" />
             <span>{t.tabClips}</span>
-            <span className="tabular-nums rounded bg-[#111216] px-1.5 py-0.2 font-mono text-[10px] text-[#7a8094]">
+            <span className="tabular-nums rounded bg-[#111216] px-1.5 py-0.2 font-mono text-[0.6875rem] text-[#7a8094]">
               {scenesCount}
             </span>
           </Tabs.Trigger>
@@ -47,7 +47,7 @@ export const LeftDock: React.FC = () => {
           >
             <FolderOpen className="h-3.5 w-3.5" />
             <span>{t.tabResources}</span>
-            <span className="tabular-nums rounded bg-[#111216] px-1.5 py-0.2 font-mono text-[10px] text-[#7a8094]">
+            <span className="tabular-nums rounded bg-[#111216] px-1.5 py-0.2 font-mono text-[0.6875rem] text-[#7a8094]">
               {assetsCount}
             </span>
           </Tabs.Trigger>

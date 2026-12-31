@@ -133,7 +133,7 @@ export const ResourcesPanel: React.FC = () => {
             disabled={!currentProjectId}
             onClick={() => setResourceScopeTab('project')}
             title={currentProject?.name}
-            className={`flex h-6 items-center justify-center gap-1 rounded text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
+            className={`flex h-6 items-center justify-center gap-1 rounded text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
               effectiveScope === 'project'
                 ? 'bg-[#6366f1]/22 text-[#c7d2fe]'
                 : 'text-[#8b90a0] hover:text-white'
@@ -145,7 +145,7 @@ export const ResourcesPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => setResourceScopeTab('common')}
-            className={`flex h-6 items-center justify-center gap-1 rounded text-[11px] font-medium transition ${
+            className={`flex h-6 items-center justify-center gap-1 rounded text-xs font-medium transition ${
               effectiveScope === 'common'
                 ? 'bg-[#6366f1]/22 text-[#c7d2fe]'
                 : 'text-[#8b90a0] hover:text-white'
@@ -205,7 +205,7 @@ export const ResourcesPanel: React.FC = () => {
               key={k.id}
               type="button"
               onClick={() => setKindFilter(k.id)}
-              className={`rounded px-1.5 py-0.5 text-[10.5px] transition ${
+              className={`rounded px-1.5 py-0.5 text-[0.6875rem] transition ${
                 kindFilter === k.id
                   ? 'bg-[#6366f1]/22 text-[#c7d2fe]'
                   : 'bg-[#17191f] text-[#8b90a0] hover:text-white'
@@ -243,11 +243,11 @@ export const ResourcesPanel: React.FC = () => {
                     ) : (
                       <KindIcon kind={asset.kind} />
                     )}
-                    <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 font-mono text-[9px] uppercase text-[#c7cbd8]">
+                    <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 font-mono text-[0.625rem] uppercase text-[#c7cbd8]">
                       {asset.kind}
                     </span>
                     {asset.duration !== undefined && (
-                      <span className="tabular-nums absolute bottom-1 right-1 rounded bg-black/70 px-1 py-0.5 font-mono text-[9px] text-[#e2e8f0]">
+                      <span className="tabular-nums absolute bottom-1 right-1 rounded bg-black/70 px-1 py-0.5 font-mono text-[0.625rem] text-[#e2e8f0]">
                         {asset.duration.toFixed(1)}s
                       </span>
                     )}
@@ -316,8 +316,8 @@ export const ResourcesPanel: React.FC = () => {
 
                   {/* Metadata Footer */}
                   <div className="flex flex-col gap-0.5 px-1.5 py-1">
-                    <span className="truncate text-[11px] font-medium text-[#e4e7f0]">{asset.name}</span>
-                    <span className="tabular-nums truncate font-mono text-[9.5px] text-[#7a8094]">
+                    <span className="truncate text-xs font-medium text-[#e4e7f0]">{asset.name}</span>
+                    <span className="tabular-nums truncate font-mono text-[0.625rem] text-[#7a8094]">
                       {asset.width && asset.height ? `${asset.width}×${asset.height} · ` : ''}
                       {formatBytes(asset.size)}
                     </span>
@@ -330,7 +330,7 @@ export const ResourcesPanel: React.FC = () => {
       </div>
 
       {/* Footer stats */}
-      <div className="flex items-center justify-between border-t border-[#252832] px-2.5 py-1.5 text-[10.5px] text-[#7a8094]">
+      <div className="flex items-center justify-between border-t border-[#252832] px-2.5 py-1.5 text-[0.6875rem] text-[#7a8094]">
         <span>{t.dragToBindHint}</span>
         <span className="tabular-nums font-mono">{formatBytes(totalBytes)}</span>
       </div>

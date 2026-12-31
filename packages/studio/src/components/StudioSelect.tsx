@@ -55,7 +55,7 @@ export const StudioSelect: React.FC<StudioSelectProps> = ({
       <Select.Trigger
         aria-label={ariaLabel}
         className={`flex items-center justify-between gap-2 rounded-md border border-[#252832] bg-[#0f1014] text-left text-[#eceef4] transition hover:border-[#3c4152] focus:border-[#6366f1] focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
-          compact ? 'h-7 px-2 text-[11.5px] bg-[#17191f]' : 'h-8 px-2.5 text-xs'
+          compact ? 'h-7 px-2 text-xs bg-[#17191f]' : 'h-8 px-2.5 text-xs'
         } ${inline ? 'w-auto min-w-[144px]' : 'w-full min-w-0'}`}
       >
         <span className="truncate">{selected?.label || placeholder || ''}</span>
@@ -74,7 +74,7 @@ export const StudioSelect: React.FC<StudioSelectProps> = ({
             {grouped.map((section, idx) => (
               <Select.Group key={`${section.group ?? 'default'}-${idx}`}>
                 {section.group && (
-                  <Select.Label className="px-2 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#6f7588]">
+                  <Select.Label className="px-2 pb-1 pt-1.5 text-[0.6875rem] font-semibold uppercase tracking-wider text-[#6f7588]">
                     {section.group}
                   </Select.Label>
                 )}

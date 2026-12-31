@@ -577,6 +577,8 @@ export interface GlobalPrefs {
   rightWidth?: number;
   leftCollapsed?: boolean;
   rightCollapsed?: boolean;
+  uiScale?: number;
+  ffmpegPath?: string;
 }
 
 export interface PresetEntry {
@@ -601,10 +603,29 @@ export interface WorkspaceStatePayload {
 
 export type ExportFormat = 'mp4' | 'webm' | 'prores-mov' | 'png-sequence' | 'wav';
 
+export type FfmpegSource = 'custom' | 'env' | 'portable' | 'path' | 'winget' | 'none';
+export type FfmpegInstallMethod = 'portable' | 'winget';
+
 export interface ServerCapabilities {
   ffmpegAvailable: boolean;
   ffmpegVersion?: string;
+  ffmpegPath?: string;
+  ffmpegSource?: FfmpegSource;
+  customFfmpegPath?: string;
+  wingetAvailable?: boolean;
+  platform?: string;
   proresSupported: boolean;
+}
+
+export interface FfmpegInstallState {
+  status: 'idle' | 'downloading' | 'extracting' | 'installing' | 'verifying' | 'done' | 'error';
+  method?: FfmpegInstallMethod;
+  progress: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  message: string;
+  error?: string;
+  capabilities?: ServerCapabilities;
 }
 
 export interface ExportFileItem {
@@ -720,6 +741,11 @@ export interface StudioBridge {
   finalizeExportJob(jobId: string): Promise<ExportFinalizeResult>;
   abortExportJob(jobId: string): Promise<void>;
   getCapabilities(): Promise<ServerCapabilities>;
+  configureFfmpegPath(ffmpegPath: string): Promise<ServerCapabilities>;
+  reprobeFfmpeg(): Promise<ServerCapabilities>;
+  startFfmpegInstall(opts?: { method?: FfmpegInstallMethod; mirrorUrl?: string }): Promise<FfmpegInstallState>;
+  getFfmpegInstallStatus(): Promise<FfmpegInstallState>;
+  cancelFfmpegInstall(): Promise<void>;
   listExports(): Promise<ExportFileItem[]>;
   deleteExport(name: string): Promise<void>;
   revealInExplorer(targetPath: string): Promise<void>;

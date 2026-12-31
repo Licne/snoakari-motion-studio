@@ -43,7 +43,7 @@ export const DiagnosticsBar: React.FC = () => {
             setDiagnosticsOpen(!diagnosticsOpen);
           }
         }}
-        className="flex h-7 cursor-pointer items-center justify-between px-3 text-[11px] select-none"
+        className="flex h-7 cursor-pointer items-center justify-between px-3 text-xs select-none"
       >
         <div className="flex min-w-0 items-center gap-2">
           {hasErrors ? (
@@ -52,7 +52,7 @@ export const DiagnosticsBar: React.FC = () => {
               <span className="font-medium text-red-300">
                 {t.diagnosticsTitle} ({diagnostics.length})
               </span>
-              <span className="truncate font-mono text-[10.5px] text-red-200/80">{diagnostics[0].message}</span>
+              <span className="truncate font-mono text-[0.6875rem] text-red-200/80">{diagnostics[0].message}</span>
             </>
           ) : (
             <>
@@ -66,7 +66,7 @@ export const DiagnosticsBar: React.FC = () => {
           <button
             type="button"
             onClick={e => void handleCopyForAi(e)}
-            className={`inline-flex h-5 items-center gap-1 rounded px-2 text-[10.5px] font-medium transition ${
+            className={`inline-flex h-5 items-center gap-1 rounded px-2 text-[0.6875rem] font-medium transition ${
               hasErrors
                 ? 'border border-red-400/40 bg-red-500/20 text-red-200 hover:bg-red-500/35'
                 : 'border border-[#252832] bg-[#17191f] text-[#9ea3b4] hover:border-[#3c4152] hover:text-white'
@@ -83,7 +83,7 @@ export const DiagnosticsBar: React.FC = () => {
                 e.stopPropagation();
                 clearDiagnostics();
               }}
-              className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] text-[#8b90a0] hover:text-white"
+              className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[0.6875rem] text-[#8b90a0] hover:text-white"
             >
               <Trash2 className="h-2.5 w-2.5" />
               <span>{t.clearErrors}</span>
@@ -100,7 +100,7 @@ export const DiagnosticsBar: React.FC = () => {
 
       {/* Expanded error drawer */}
       {diagnosticsOpen && (
-        <div className="max-h-44 overflow-y-auto border-t border-[#252832]/80 bg-[#0c0d10] px-3 py-2 font-mono text-[11px]">
+        <div className="max-h-44 overflow-y-auto border-t border-[#252832]/80 bg-[#0c0d10] px-3 py-2 font-mono text-xs">
           {diagnostics.length === 0 ? (
             <div className="py-2 text-center font-sans text-xs text-[#6f7588]">{t.diagnosticsNone}</div>
           ) : (
@@ -111,10 +111,10 @@ export const DiagnosticsBar: React.FC = () => {
                     <span className="font-semibold">
                       [{d.phase}] {d.message}
                     </span>
-                    {typeof d.t === 'number' && <span className="text-[10px] text-red-300/70">t={d.t.toFixed(2)}s</span>}
+                    {typeof d.t === 'number' && <span className="text-[0.6875rem] text-red-300/70">t={d.t.toFixed(2)}s</span>}
                   </div>
                   {d.stack && (
-                    <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap text-[10px] leading-relaxed text-red-200/70">
+                    <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap text-[0.6875rem] leading-relaxed text-red-200/70">
                       {d.stack}
                     </pre>
                   )}

@@ -143,7 +143,7 @@ export const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets, active
       }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 text-[11.5px] text-[#cfd3e0]">
+        <span className="flex items-center gap-1.5 text-xs text-[#cfd3e0]">
           <span>{labelText}</span>
           {isModified && (
             <button
@@ -157,14 +157,14 @@ export const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets, active
           )}
         </span>
         {(type === 'range' || type === 'color') && (
-          <span className="tabular-nums font-mono text-[11px] text-[#8b90a0]">
+          <span className="tabular-nums font-mono text-xs text-[#8b90a0]">
             {String(value ?? '')}
             {field.unit || ''}
           </span>
         )}
       </div>
 
-      {descText && <p className="-mt-1 text-[10.5px] leading-snug text-[#72788c]">{descText}</p>}
+      {descText && <p className="-mt-1 text-[0.6875rem] leading-snug text-[#72788c]">{descText}</p>}
 
       {type === 'text' && (
         <>
@@ -183,7 +183,7 @@ export const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets, active
                   key={p}
                   type="button"
                   onClick={() => setParam(field.key, p)}
-                  className="rounded border border-[#252832] bg-[#17191f] px-2 py-0.5 text-[10.5px] text-[#9ea3b4] hover:border-[#3c4152] hover:text-white"
+                  className="rounded border border-[#252832] bg-[#17191f] px-2 py-0.5 text-[0.6875rem] text-[#9ea3b4] hover:border-[#3c4152] hover:text-white"
                 >
                   {p}
                 </button>
@@ -326,7 +326,7 @@ export const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets, active
                 </div>
               )}
 
-              <div className="min-w-0 flex-1 truncate text-[11px] text-[#9ea3b4]" title={statusText}>
+              <div className="min-w-0 flex-1 truncate text-xs text-[#9ea3b4]" title={statusText}>
                 {statusText}
               </div>
 
@@ -334,7 +334,7 @@ export const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets, active
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex h-6 items-center gap-1 rounded border border-[#2a2e3a] bg-[#17191f] px-2 text-[11px] text-[#d6d9e4] hover:border-[#3c4152] hover:text-white"
+                  className="inline-flex h-6 items-center gap-1 rounded border border-[#2a2e3a] bg-[#17191f] px-2 text-xs text-[#d6d9e4] hover:border-[#3c4152] hover:text-white"
                 >
                   <Upload className="h-3 w-3" />
                   <span>{uploadLabel}</span>
@@ -402,7 +402,7 @@ export const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets, active
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex h-7 items-center justify-center gap-1.5 rounded-md border border-[#252832] bg-[#17191f] text-[11px] text-[#c7cbd8] hover:border-[#3c4152] hover:text-white"
+              className="inline-flex h-7 items-center justify-center gap-1.5 rounded-md border border-[#252832] bg-[#17191f] text-xs text-[#c7cbd8] hover:border-[#3c4152] hover:text-white"
             >
               <Upload className="h-3 w-3" />
               <span>{t.loadFontFile}</span>

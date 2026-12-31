@@ -18,13 +18,13 @@ import {
 import { AssetStore, type AssetKind, type AssetRecord } from './assets.js';
 import { PresetAndStateStore, type PresetEntry, type SceneMemory } from './presets.js';
 import { exportModularPack, importModularPack, type PackExportOptions } from './packs.js';
+import { FfmpegManager, type FfmpegInstallMethod } from './ffmpeg.js';
 import { ExportJobManager, revealPathInOsExplorer, type ExportFormat } from './exports.js';
 
 const paths = resolveWorkspacePaths();
 const projectStore = new ProjectStore(paths);
 const assetStore = new AssetStore(paths);
 const presetStore = new PresetAndStateStore(paths);
-const exportManager = new ExportJobManager(paths);
 
 const app = new Hono();
 app.use('/api/*', cors());
@@ -40,6 +40,11 @@ function broadcastWorkspaceEvent(event: string, data: Record<string, unknown>): 
     send(event, { ...data, ts: Date.now() });
   }
 }
+
+const ffmpegManager = new FfmpegManager(paths, presetStore, () => {
+  broadcastWorkspaceEvent('workspace-changed', { reason: 'capabilities-changed' });
+});
+const exportManager = new ExportJobManager(paths, ffmpegManager);
 
 const watcher = chokidar.watch([paths.commonClips, paths.projects], {
   ignoreInitial: true,
@@ -94,7 +99,45 @@ app.get('/api/health', c => {
 });
 
 app.get('/api/capabilities', c => {
-  return c.json(exportManager.getCapabilities());
+  return c.json(ffmpegManager.getCapabilities());
+});
+
+app.post('/api/tools/ffmpeg/reprobe', c => {
+  const caps = ffmpegManager.reprobe();
+  broadcastWorkspaceEvent('workspace-changed', { reason: 'capabilities-changed' });
+  return c.json(caps);
+});
+
+app.put('/api/tools/ffmpeg/path', async c => {
+  try {
+    const body = (await c.req.json()) as { ffmpegPath?: string };
+    const caps = ffmpegManager.configureCustomPath(typeof body?.ffmpegPath === 'string' ? body.ffmpegPath : '');
+    return c.json(caps);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post('/api/tools/ffmpeg/install', async c => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      method?: FfmpegInstallMethod;
+      mirrorUrl?: string;
+    };
+    const state = ffmpegManager.startInstall(body);
+    return c.json(state, 202);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.get('/api/tools/ffmpeg/install/status', c => {
+  return c.json(ffmpegManager.getInstallStatus());
+});
+
+app.delete('/api/tools/ffmpeg/install', c => {
+  ffmpegManager.cancelInstall();
+  return c.json({ ok: true });
 });
 
 app.get('/api/events', c => {

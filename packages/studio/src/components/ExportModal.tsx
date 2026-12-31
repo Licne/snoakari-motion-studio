@@ -59,6 +59,7 @@ export const ExportModal: React.FC = () => {
   const setExportRange = useStudioStore(s => s.setExportRange);
 
   const capabilities = useStudioStore(s => s.capabilities);
+  const setSettingsModalOpen = useStudioStore(s => s.setSettingsModalOpen);
   const exportHistory = useStudioStore(s => s.exportHistory);
   const isExporting = useStudioStore(s => s.isExporting);
   const exportProgress = useStudioStore(s => s.exportProgress);
@@ -170,7 +171,7 @@ export const ExportModal: React.FC = () => {
         <Tabs.Content value="render" className="flex flex-col gap-3 outline-none">
           {/* Format switch */}
           <div className="flex flex-col gap-1.5">
-            <span className="text-[11px] font-medium text-[#8b90a0]">{t.formatLabel}</span>
+            <span className="text-xs font-medium text-[#8b90a0]">{t.formatLabel}</span>
             <div className="grid grid-flow-col gap-1 rounded-lg border border-[#252832] bg-[#0c0d10] p-1">
               {formatOptions.map(opt => (
                 <button
@@ -191,13 +192,19 @@ export const ExportModal: React.FC = () => {
           </div>
 
           {exportContainer === 'mp4' && bgMode === 'checker' && (
-            <div className="rounded-lg border border-amber-400/25 bg-amber-400/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+            <div className="rounded-lg border border-amber-400/25 bg-amber-400/10 px-3 py-2 text-xs leading-relaxed text-amber-200">
               {t.mp4AlphaHint}
             </div>
           )}
 
+          {exportContainer === 'prores-mov' && (
+            <div className="rounded-lg border border-indigo-400/25 bg-indigo-500/10 px-3 py-2 text-xs leading-relaxed text-indigo-200">
+              {t.proresPlayerHint}
+            </div>
+          )}
+
           {hasBackdropBaked && (
-            <div className="rounded-lg border border-emerald-400/25 bg-emerald-400/10 px-3 py-2 text-[11px] leading-relaxed text-emerald-200">
+            <div className="rounded-lg border border-emerald-400/25 bg-emerald-400/10 px-3 py-2 text-xs leading-relaxed text-emerald-200">
               {t.exportBackdropBakedHint}
             </div>
           )}
@@ -205,7 +212,7 @@ export const ExportModal: React.FC = () => {
           {/* FPS / Quality / Scale */}
           <div className="grid grid-cols-3 gap-2">
             <div className="flex flex-col gap-1">
-              <span className="text-[11px] text-[#8b90a0]">{t.fpsLabel}</span>
+              <span className="text-xs text-[#8b90a0]">{t.fpsLabel}</span>
               <StudioSelect
                 value={String(exportFps)}
                 options={fpsOptions}
@@ -215,7 +222,7 @@ export const ExportModal: React.FC = () => {
               />
             </div>
             <div className="flex flex-col gap-1">
-              <span className="text-[11px] text-[#8b90a0]">{t.qualityLabel}</span>
+              <span className="text-xs text-[#8b90a0]">{t.qualityLabel}</span>
               <StudioSelect
                 value={exportQuality}
                 options={qualityOptions}
@@ -225,7 +232,7 @@ export const ExportModal: React.FC = () => {
               />
             </div>
             <div className="flex flex-col gap-1">
-              <span className="text-[11px] text-[#8b90a0]">{t.scaleLabel}</span>
+              <span className="text-xs text-[#8b90a0]">{t.scaleLabel}</span>
               <StudioSelect
                 value={String(exportScale)}
                 options={scaleOptions}
@@ -271,7 +278,7 @@ export const ExportModal: React.FC = () => {
             {exportRangeEnabled && (
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <div className="flex flex-col gap-1">
-                  <span className="text-[10.5px] text-[#8b90a0]">{t.rangeIn}</span>
+                  <span className="text-[0.6875rem] text-[#8b90a0]">{t.rangeIn}</span>
                   <div className="flex items-center gap-1.5">
                     <input
                       type="number"
@@ -287,14 +294,14 @@ export const ExportModal: React.FC = () => {
                       type="button"
                       disabled={isExporting}
                       onClick={() => setExportRange(studioEngine.getCurrentTime(), exportRangeEnd)}
-                      className="text-[11px] text-[#818cf8] hover:underline"
+                      className="text-xs text-[#818cf8] hover:underline"
                     >
                       {t.setCurrent}
                     </button>
                   </div>
                 </div>
                 <div className="flex flex-col gap-1">
-                  <span className="text-[10.5px] text-[#8b90a0]">{t.rangeOut}</span>
+                  <span className="text-[0.6875rem] text-[#8b90a0]">{t.rangeOut}</span>
                   <div className="flex items-center gap-1.5">
                     <input
                       type="number"
@@ -310,7 +317,7 @@ export const ExportModal: React.FC = () => {
                       type="button"
                       disabled={isExporting}
                       onClick={() => setExportRange(exportRangeStart, studioEngine.getCurrentTime())}
-                      className="text-[11px] text-[#818cf8] hover:underline"
+                      className="text-xs text-[#818cf8] hover:underline"
                     >
                       {t.setCurrent}
                     </button>
@@ -332,7 +339,7 @@ export const ExportModal: React.FC = () => {
                 />
                 <span>{t.enableAudio}</span>
               </label>
-              <div className="flex items-center gap-2 text-[11px] text-[#8b90a0]">
+              <div className="flex items-center gap-2 text-xs text-[#8b90a0]">
                 <span className="shrink-0">{t.volume}</span>
                 <input
                   type="range"
@@ -363,7 +370,7 @@ export const ExportModal: React.FC = () => {
             <div className="flex flex-col gap-2 rounded-lg border border-[#6366f1]/40 bg-[#17191f] p-3">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="tabular-nums font-mono font-bold text-[#a5b4fc]">{pct}%</span>
-                <span className="tabular-nums flex-1 text-right font-mono text-[11px] text-[#8b90a0]">
+                <span className="tabular-nums flex-1 text-right font-mono text-xs text-[#8b90a0]">
                   {exportProgress && exportProgress.fps > 0
                     ? `${exportProgress.fps.toFixed(1)} fps · ETA ${exportProgress.etaSec.toFixed(1)}s`
                     : exportProgress?.phase ?? ''}
@@ -371,7 +378,7 @@ export const ExportModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={cancelExport}
-                  className="inline-flex h-6 items-center gap-1 rounded border border-red-500/40 bg-red-500/15 px-2 text-[11px] text-red-200 hover:bg-red-500/30"
+                  className="inline-flex h-6 items-center gap-1 rounded border border-red-500/40 bg-red-500/15 px-2 text-xs text-red-200 hover:bg-red-500/30"
                 >
                   <Square className="h-2.5 w-2.5 fill-current" />
                   <span>{t.cancelExport}</span>
@@ -411,8 +418,8 @@ export const ExportModal: React.FC = () => {
           {lastExport && !isExporting && (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-3 py-2">
               <div className="min-w-0 flex-1">
-                <div className="truncate font-mono text-[11px] text-emerald-200">{lastExport.relativePath}</div>
-                <div className="tabular-nums text-[10.5px] text-[#8b90a0]">
+                <div className="truncate font-mono text-xs text-emerald-200">{lastExport.relativePath}</div>
+                <div className="tabular-nums text-[0.6875rem] text-[#8b90a0]">
                   {formatBytes(lastExport.bytes)}
                   {typeof lastExport.frameCount === 'number' ? ` · ${lastExport.frameCount}f` : ''}
                 </div>
@@ -420,7 +427,7 @@ export const ExportModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void revealLastExport()}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-emerald-400/35 bg-emerald-500/15 px-2.5 text-[11px] text-emerald-100 hover:bg-emerald-500/25"
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-emerald-400/35 bg-emerald-500/15 px-2.5 text-xs text-emerald-100 hover:bg-emerald-500/25"
               >
                 <FolderOpen className="h-3.5 w-3.5" />
                 <span>{t.revealInExplorer}</span>
@@ -429,7 +436,19 @@ export const ExportModal: React.FC = () => {
           )}
 
           {!capabilities.ffmpegAvailable && (
-            <p className="text-[10.5px] leading-relaxed text-[#7a8094]">{t.ffmpegHintUnavailable}</p>
+            <div className="flex items-center justify-between gap-2.5 rounded-lg border border-[#2a2e3a] bg-[#101218] px-3 py-2">
+              <p className="text-[0.6875rem] leading-relaxed text-[#8b90a0]">{t.ffmpegHintUnavailable}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  setSettingsModalOpen(true);
+                }}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[#6366f1]/45 bg-[#6366f1]/15 px-2.5 text-xs font-medium text-[#c7d2fe] transition hover:bg-[#6366f1]/30 hover:text-white"
+              >
+                <span>{t.ffmpegOpenSettingsBtn}</span>
+              </button>
+            </div>
           )}
         </Tabs.Content>
 
@@ -445,7 +464,7 @@ export const ExportModal: React.FC = () => {
                 >
                   <div className="min-w-0 flex-1" title={item.outputPath}>
                     <div className="truncate font-mono text-xs text-[#eceef4]">{item.name}</div>
-                    <div className="tabular-nums text-[10.5px] text-[#7a8094]">
+                    <div className="tabular-nums text-[0.6875rem] text-[#7a8094]">
                       {formatBytes(item.bytes)}
                       {typeof item.frameCount === 'number' ? ` · ${item.frameCount}f` : ''}
                     </div>
@@ -454,7 +473,7 @@ export const ExportModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void revealExportPath(item.outputPath)}
-                      className="inline-flex h-6 items-center gap-1 rounded border border-[#2a2e3a] bg-[#17191f] px-2 text-[11px] text-[#c7cbd8] hover:text-white"
+                      className="inline-flex h-6 items-center gap-1 rounded border border-[#2a2e3a] bg-[#17191f] px-2 text-xs text-[#c7cbd8] hover:text-white"
                     >
                       <FolderOpen className="h-3 w-3" />
                       <span>{t.revealShort}</span>

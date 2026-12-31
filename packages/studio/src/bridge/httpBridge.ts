@@ -7,6 +7,8 @@ import {
   type ExportFps,
   type ExportJobStartResult,
   type ExportStartRequest,
+  type FfmpegInstallMethod,
+  type FfmpegInstallState,
   type GlobalPrefs,
   type PackExportOptions,
   type PackExportResult,
@@ -366,6 +368,45 @@ export class HttpStudioBridge implements StudioBridge {
 
   async getCapabilities(): Promise<ServerCapabilities> {
     return await checkJson<ServerCapabilities>(await fetch(`${this.apiBase}/capabilities`, { cache: 'no-store' }));
+  }
+
+  async configureFfmpegPath(ffmpegPath: string): Promise<ServerCapabilities> {
+    return await checkJson<ServerCapabilities>(
+      await fetch(`${this.apiBase}/tools/ffmpeg/path`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ffmpegPath })
+      })
+    );
+  }
+
+  async reprobeFfmpeg(): Promise<ServerCapabilities> {
+    return await checkJson<ServerCapabilities>(
+      await fetch(`${this.apiBase}/tools/ffmpeg/reprobe`, { method: 'POST' })
+    );
+  }
+
+  async startFfmpegInstall(opts?: {
+    method?: FfmpegInstallMethod;
+    mirrorUrl?: string;
+  }): Promise<FfmpegInstallState> {
+    return await checkJson<FfmpegInstallState>(
+      await fetch(`${this.apiBase}/tools/ffmpeg/install`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(opts || {})
+      })
+    );
+  }
+
+  async getFfmpegInstallStatus(): Promise<FfmpegInstallState> {
+    return await checkJson<FfmpegInstallState>(
+      await fetch(`${this.apiBase}/tools/ffmpeg/install/status`, { cache: 'no-store' })
+    );
+  }
+
+  async cancelFfmpegInstall(): Promise<void> {
+    await fetch(`${this.apiBase}/tools/ffmpeg/install`, { method: 'DELETE' }).catch(() => {});
   }
 
   async listExports(): Promise<ExportFileItem[]> {

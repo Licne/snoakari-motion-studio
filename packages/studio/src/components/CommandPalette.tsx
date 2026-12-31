@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Download, Film, Folder, FolderPlus, Globe, Plus, Search } from 'lucide-react';
+import { Download, Film, Folder, FolderPlus, Globe, Plus, Search, Settings } from 'lucide-react';
 import { I18N, tLabel } from '../i18n/index.js';
 import { useStudioStore } from '../store/useStudioStore.js';
 
@@ -15,6 +15,7 @@ export const CommandPalette: React.FC = () => {
   const openProjectModal = useStudioStore(s => s.openProjectModal);
   const openClipCreateModal = useStudioStore(s => s.openClipCreateModal);
   const setExportModalOpen = useStudioStore(s => s.setExportModalOpen);
+  const setSettingsModalOpen = useStudioStore(s => s.setSettingsModalOpen);
 
   const [q, setQ] = useState('');
   const t = I18N[lang];
@@ -60,50 +61,71 @@ export const CommandPalette: React.FC = () => {
               onChange={e => setQ(e.target.value)}
               className="flex-1 bg-transparent text-sm text-white placeholder-[#6b7184] outline-none"
             />
-            <kbd className="rounded border border-[#2c303e] bg-[#0e1014] px-1.5 py-0.5 font-mono text-[10px] text-[#7a8094]">
+            <kbd className="rounded border border-[#2c303e] bg-[#0e1014] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[#7a8094]">
               ESC
             </kbd>
           </div>
 
           <div className="max-h-80 overflow-y-auto p-1.5">
             {/* Quick Actions */}
-            {!query && (
+            {(!query ||
+              'settings preferences font scale ui ffmpeg prores 设置 偏好 字号 缩放'.includes(query)) && (
               <div className="mb-2">
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#6d7386]">
+                <div className="px-2 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-[#6d7386]">
                   Actions
                 </div>
+                {!query && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        openProjectModal('create');
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5 text-[#818cf8]" />
+                      <span>{t.newProject}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        openClipCreateModal(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
+                    >
+                      <Plus className="h-3.5 w-3.5 text-[#818cf8]" />
+                      <span>{t.newClip}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        setExportModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
+                    >
+                      <Download className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>{t.exportTitle}</span>
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     setOpen(false);
-                    openProjectModal('create');
+                    setSettingsModalOpen(true);
                   }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
+                  className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
                 >
-                  <FolderPlus className="h-3.5 w-3.5 text-[#818cf8]" />
-                  <span>{t.newProject}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpen(false);
-                    openClipCreateModal(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
-                >
-                  <Plus className="h-3.5 w-3.5 text-[#818cf8]" />
-                  <span>{t.newClip}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpen(false);
-                    setExportModalOpen(true);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
-                >
-                  <Download className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>{t.exportTitle}</span>
+                  <span className="flex items-center gap-2">
+                    <Settings className="h-3.5 w-3.5 text-[#818cf8]" />
+                    <span>{t.settingsTitle}</span>
+                  </span>
+                  <kbd className="rounded border border-[#2c303e] bg-[#0e1014] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[#7a8094]">
+                    Ctrl ,
+                  </kbd>
                 </button>
               </div>
             )}
@@ -111,7 +133,7 @@ export const CommandPalette: React.FC = () => {
             {/* Projects */}
             {matchedProjects.length > 0 && (
               <div className="mb-2">
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#6d7386]">
+                <div className="px-2 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-[#6d7386]">
                   {t.projectsHeading}
                 </div>
                 {matchedProjects.map(p => (
@@ -128,7 +150,7 @@ export const CommandPalette: React.FC = () => {
                       <Folder className="h-3.5 w-3.5 text-[#818cf8]" />
                       <span className="truncate">{p.name}</span>
                     </span>
-                    <span className="font-mono text-[10px] text-[#7a8094]">{p.id}</span>
+                    <span className="font-mono text-[0.6875rem] text-[#7a8094]">{p.id}</span>
                   </button>
                 ))}
               </div>
@@ -136,7 +158,7 @@ export const CommandPalette: React.FC = () => {
 
             {/* Clips */}
             <div>
-              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#6d7386]">
+              <div className="px-2 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-[#6d7386]">
                 {t.tabClips}
               </div>
               {matchedClips.length === 0 ? (
@@ -158,7 +180,7 @@ export const CommandPalette: React.FC = () => {
                         <Film className="h-3.5 w-3.5 shrink-0 text-[#8b90a0]" />
                         <span className="truncate">{tLabel(spec.meta.name, lang) || info.id}</span>
                       </span>
-                      <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] text-[#7a8094]">
+                      <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[0.6875rem] text-[#7a8094]">
                         {proj ? <Folder className="h-2.5 w-2.5" /> : <Globe className="h-2.5 w-2.5" />}
                         <span>{proj ? proj.name : t.commonArea}</span>
                       </span>

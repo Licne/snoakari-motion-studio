@@ -233,7 +233,7 @@ export const StageArea: React.FC = () => {
               key={c.id}
               type="button"
               onClick={() => setBgMode(c.id)}
-              className={`h-6 rounded-md border px-2 text-[11px] transition ${
+              className={`h-6 rounded-md border px-2 text-xs transition ${
                 bgMode === c.id
                   ? 'border-[#6366f1]/55 bg-[#6366f1]/18 text-[#c7d2fe]'
                   : 'border-[#252832] bg-[#17191f] text-[#8b90a0] hover:border-[#3c4152] hover:text-white'
@@ -252,7 +252,7 @@ export const StageArea: React.FC = () => {
             type="button"
             onClick={cycleGuides}
             title={t.guidesBtn}
-            className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] transition ${
+            className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-xs transition ${
               stageGuides !== 'none'
                 ? 'border-[#6366f1]/55 bg-[#6366f1]/18 text-[#c7d2fe]'
                 : 'border-[#252832] bg-[#17191f] text-[#8b90a0] hover:border-[#3c4152] hover:text-white'
@@ -275,7 +275,7 @@ export const StageArea: React.FC = () => {
             <button
               type="button"
               onClick={resetStageView}
-              className="tabular-nums min-w-[40px] px-1 font-mono text-[10.5px] text-[#c7cbd8] hover:text-white"
+              className="tabular-nums min-w-[2.75rem] px-1 font-mono text-[0.6875rem] text-[#c7cbd8] hover:text-white"
               title="Reset Fit"
             >
               {zoomLabel}
@@ -307,7 +307,7 @@ export const StageArea: React.FC = () => {
                 key={q.id}
                 type="button"
                 onClick={() => setPreviewQuality(q.id)}
-                className={`h-5 rounded px-1.5 text-[10.5px] transition ${
+                className={`h-5 rounded px-1.5 text-[0.6875rem] transition ${
                   previewQuality === q.id
                     ? 'bg-[#6366f1]/22 text-[#c7d2fe]'
                     : 'text-[#8b90a0] hover:text-white'
@@ -398,7 +398,7 @@ export const StageArea: React.FC = () => {
               <button
                 type="button"
                 onClick={cancelExport}
-                className="ml-1 rounded-full border border-red-500/45 bg-red-500/20 px-2 py-0.5 text-[11px] hover:bg-red-500/35"
+                className="ml-1 rounded-full border border-red-500/45 bg-red-500/20 px-2 py-0.5 text-xs hover:bg-red-500/35"
               >
                 {t.cancelExport}
               </button>
@@ -470,22 +470,22 @@ export const StageArea: React.FC = () => {
 
         {/* Scrubber + Optional Sequence Shot Strip */}
         <div className="flex min-w-0 flex-1 flex-col gap-1 px-1">
-          <div className="flex items-center justify-between gap-2 text-[11px] text-[#8b90a0]">
+          <div className="flex items-center justify-between gap-2 text-xs text-[#8b90a0]">
             <div className="flex items-center gap-2">
               <span ref={timeReadoutRef} className="tabular-nums font-mono text-[#d6d9e4]">
                 0.00s / {duration.toFixed(2)}s
               </span>
-              <span ref={renderMsRef} className="tabular-nums hidden font-mono text-[10px] text-[#696f82] sm:inline" />
+              <span ref={renderMsRef} className="tabular-nums hidden font-mono text-[0.6875rem] text-[#696f82] sm:inline" />
             </div>
 
             <div className="flex min-w-0 items-center gap-2">
               {sequenceShots.length > 0 && (
                 <span
                   ref={shotReadoutRef}
-                  className="max-w-[200px] truncate rounded border border-[#6366f1]/35 bg-[#6366f1]/15 px-1.5 py-0.2 font-mono text-[10px] text-[#a5b4fc]"
+                  className="max-w-[14rem] truncate rounded border border-[#6366f1]/35 bg-[#6366f1]/15 px-1.5 py-0.2 font-mono text-[0.6875rem] text-[#a5b4fc]"
                 />
               )}
-              <span className="hidden truncate text-[11px] text-[#7a8094] md:inline">{activeTitle}</span>
+              <span className="hidden truncate text-xs text-[#7a8094] md:inline">{activeTitle}</span>
             </div>
           </div>
 
@@ -506,7 +506,7 @@ export const StageArea: React.FC = () => {
                       studioEngine.pause();
                       studioEngine.seekTo(sh.start);
                     }}
-                    className={`absolute inset-y-0 truncate border-r border-[#0b0c0f] px-1.5 text-left text-[10px] text-[#e2e6f5] transition hover:bg-[#6366f1]/50 disabled:opacity-45 ${
+                    className={`absolute inset-y-0 truncate border-r border-[#0b0c0f] px-1.5 text-left text-[0.6875rem] text-[#e2e6f5] transition hover:bg-[#6366f1]/50 disabled:opacity-45 ${
                       sh.index % 2 === 1 ? 'bg-[#818cf8]/20' : 'bg-[#6366f1]/28'
                     }`}
                   >
@@ -548,7 +548,7 @@ export const StageArea: React.FC = () => {
         </div>
 
         {/* Duration Input */}
-        <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-[#8b90a0]">
+        <div className="flex shrink-0 items-center gap-1.5 text-xs text-[#8b90a0]">
           <label htmlFor="durationInput" className="hidden sm:inline">
             {t.duration}
           </label>

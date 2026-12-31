@@ -26,6 +26,7 @@ export { findLoadedClip } from './helpers.js';
 
 let memorySaveTimer: ReturnType<typeof setTimeout> | null = null;
 let prefsSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let ffmpegPollTimer: ReturnType<typeof setInterval> | null = null;
 let toastCounter = 0;
 let lastParamEditKey = '';
 let lastParamEditTs = 0;
@@ -40,6 +41,36 @@ function resolveActiveProjectId(state: StudioStore): string | null {
 }
 
 export const useStudioStore = create<StudioStore>((set, get) => {
+  const stopFfmpegPolling = () => {
+    if (ffmpegPollTimer) {
+      clearInterval(ffmpegPollTimer);
+      ffmpegPollTimer = null;
+    }
+  };
+
+  const startFfmpegPolling = () => {
+    if (ffmpegPollTimer) return;
+    ffmpegPollTimer = setInterval(async () => {
+      try {
+        const status = await studioEngine.bridge.getFfmpegInstallStatus();
+        set({ ffmpegInstall: status });
+        if (status.status === 'done') {
+          stopFfmpegPolling();
+          const caps = status.capabilities || (await studioEngine.bridge.getCapabilities());
+          set({ capabilities: caps });
+          get().showToast(I18N[get().lang].ffmpegUnlockedToast);
+        } else if (status.status === 'error') {
+          stopFfmpegPolling();
+          if (status.error) get().showToast(status.error, true);
+        } else if (status.status === 'idle') {
+          stopFfmpegPolling();
+        }
+      } catch {
+        stopFfmpegPolling();
+      }
+    }, 450);
+  };
+
   const persistPrefs = (immediate = false) => {
     const flush = () => {
       prefsSaveTimer = null;
@@ -64,7 +95,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         leftWidth: s.leftWidth,
         rightWidth: s.rightWidth,
         leftCollapsed: s.leftCollapsed,
-        rightCollapsed: s.rightCollapsed
+        rightCollapsed: s.rightCollapsed,
+        uiScale: s.uiScale
       };
       void studioEngine.bridge.saveWorkspacePrefs(prefs).catch(() => {});
     };
@@ -181,6 +213,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     exportRangeStart: 0,
     exportRangeEnd: 5.0,
     capabilities: { ffmpegAvailable: false, proresSupported: false },
+    ffmpegInstall: { status: 'idle', progress: 0, message: '' },
     exportHistory: [],
     isExporting: false,
     exportFormat: null,
@@ -200,6 +233,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     rightWidth: 336,
     leftCollapsed: false,
     rightCollapsed: false,
+    uiScale: 1,
+    settingsModalOpen: false,
     exportModalOpen: false,
     commandPaletteOpen: false,
     presetModalOpen: false,
@@ -219,19 +254,23 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
     async boot() {
       if (get().booted) return;
-      const [wsState, projects, assets, presetsByScene, sceneEntries, capabilities, exportHistory] = await Promise.all([
-        studioEngine.bridge.getWorkspaceState().catch(() => ({
-          prefs: {} as GlobalPrefs,
-          pinnedIds: [] as string[],
-          memory: {} as Record<string, SceneMemory>
-        })),
-        studioEngine.bridge.listProjects().catch(() => [] as ProjectRecord[]),
-        studioEngine.bridge.listAssets({ scope: 'all' }).catch(() => [] as AssetRecord[]),
-        studioEngine.bridge.listAllPresets().catch(() => ({}) as Record<string, PresetEntry[]>),
-        studioEngine.bridge.listScenes().catch(() => []),
-        studioEngine.bridge.getCapabilities().catch(() => ({ ffmpegAvailable: false, proresSupported: false })),
-        studioEngine.bridge.listExports().catch(() => [] as ExportFileItem[])
-      ]);
+      const [wsState, projects, assets, presetsByScene, sceneEntries, capabilities, exportHistory, ffmpegInstall] =
+        await Promise.all([
+          studioEngine.bridge.getWorkspaceState().catch(() => ({
+            prefs: {} as GlobalPrefs,
+            pinnedIds: [] as string[],
+            memory: {} as Record<string, SceneMemory>
+          })),
+          studioEngine.bridge.listProjects().catch(() => [] as ProjectRecord[]),
+          studioEngine.bridge.listAssets({ scope: 'all' }).catch(() => [] as AssetRecord[]),
+          studioEngine.bridge.listAllPresets().catch(() => ({}) as Record<string, PresetEntry[]>),
+          studioEngine.bridge.listScenes().catch(() => []),
+          studioEngine.bridge.getCapabilities().catch(() => ({ ffmpegAvailable: false, proresSupported: false })),
+          studioEngine.bridge.listExports().catch(() => [] as ExportFileItem[]),
+          studioEngine.bridge
+            .getFfmpegInstallStatus()
+            .catch(() => ({ status: 'idle' as const, progress: 0, message: '' }))
+        ]);
 
       await studioEngine.preloadPersistedFonts(assets);
 
@@ -293,11 +332,16 @@ export const useStudioStore = create<StudioStore>((set, get) => {
             ? prefs.exportQuality
             : 'high',
         exportScale: prefs.exportScale && [0.5, 1, 2].includes(prefs.exportScale) ? prefs.exportScale : 1,
-        leftWidth: typeof prefs.leftWidth === 'number' ? clamp(prefs.leftWidth, 210, 420) : 272,
-        rightWidth: typeof prefs.rightWidth === 'number' ? clamp(prefs.rightWidth, 260, 460) : 336,
+        leftWidth: typeof prefs.leftWidth === 'number' ? clamp(prefs.leftWidth, 210, 480) : 272,
+        rightWidth: typeof prefs.rightWidth === 'number' ? clamp(prefs.rightWidth, 260, 520) : 336,
         leftCollapsed: Boolean(prefs.leftCollapsed),
         rightCollapsed: Boolean(prefs.rightCollapsed),
+        uiScale:
+          typeof prefs.uiScale === 'number' && Number.isFinite(prefs.uiScale)
+            ? clamp(Math.round(prefs.uiScale * 100) / 100, 0.85, 1.4)
+            : 1,
         capabilities,
+        ffmpegInstall,
         exportHistory,
         pinnedIds: wsState.pinnedIds || [],
         memoryByScene: wsState.memory || {},
@@ -306,6 +350,15 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         scenes: loaded,
         obsMode: urlObs
       });
+
+      if (
+        ffmpegInstall.status === 'downloading' ||
+        ffmpegInstall.status === 'extracting' ||
+        ffmpegInstall.status === 'installing' ||
+        ffmpegInstall.status === 'verifying'
+      ) {
+        startFfmpegPolling();
+      }
 
       if (loaded.length > 0) {
         const picked =
@@ -318,11 +371,12 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     },
 
     async syncWorkspaceFromServer() {
-      const [projects, assets, presetsByScene, wsState] = await Promise.all([
+      const [projects, assets, presetsByScene, wsState, capabilities] = await Promise.all([
         studioEngine.bridge.listProjects().catch(() => get().projects),
         studioEngine.bridge.listAssets({ scope: 'all' }).catch(() => get().assets),
         studioEngine.bridge.listAllPresets().catch(() => get().presetsByScene),
-        studioEngine.bridge.getWorkspaceState().catch(() => null)
+        studioEngine.bridge.getWorkspaceState().catch(() => null),
+        studioEngine.bridge.getCapabilities().catch(() => get().capabilities)
       ]);
 
       await studioEngine.preloadPersistedFonts(assets);
@@ -337,6 +391,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         activeProjectFilter: validFilter,
         assets,
         presetsByScene,
+        capabilities,
         memoryByScene: wsState?.memory ?? get().memoryByScene
       });
       await get().refreshSceneList();
@@ -1234,11 +1289,11 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       set({ leftTab });
     },
     setLeftWidth(w) {
-      set({ leftWidth: clamp(Math.round(w), 210, 420) });
+      set({ leftWidth: clamp(Math.round(w), 210, 480) });
       persistPrefs();
     },
     setRightWidth(w) {
-      set({ rightWidth: clamp(Math.round(w), 260, 460) });
+      set({ rightWidth: clamp(Math.round(w), 260, 520) });
       persistPrefs();
     },
     toggleLeftCollapsed() {
@@ -1248,6 +1303,70 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     toggleRightCollapsed() {
       set(st => ({ rightCollapsed: !st.rightCollapsed }));
       persistPrefs();
+    },
+    resetPanelLayout() {
+      set({ leftWidth: 272, rightWidth: 336, leftCollapsed: false, rightCollapsed: false });
+      persistPrefs(true);
+      get().showToast(I18N[get().lang].settingsLayoutResetToast);
+    },
+    setUiScale(scale) {
+      const safe = clamp(Math.round(scale * 100) / 100, 0.85, 1.4);
+      set({ uiScale: safe });
+      persistPrefs();
+    },
+    setSettingsModalOpen(settingsModalOpen) {
+      set({ settingsModalOpen });
+    },
+    async refreshCapabilities() {
+      const t = I18N[get().lang];
+      try {
+        const caps = await studioEngine.bridge.reprobeFfmpeg();
+        set({ capabilities: caps });
+        get().showToast(caps.ffmpegAvailable ? t.ffmpegUnlockedToast : t.ffmpegNotFoundToast, !caps.ffmpegAvailable);
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    async configureFfmpegPath(ffmpegPath) {
+      const t = I18N[get().lang];
+      try {
+        const caps = await studioEngine.bridge.configureFfmpegPath(ffmpegPath);
+        set({ capabilities: caps });
+        if (ffmpegPath.trim()) {
+          get().showToast(t.ffmpegPathSavedToast);
+        } else {
+          get().showToast(t.ffmpegPathClearedToast);
+        }
+        return true;
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+        return false;
+      }
+    },
+    async startFfmpegInstall(opts) {
+      try {
+        const state = await studioEngine.bridge.startFfmpegInstall(opts);
+        set({ ffmpegInstall: state });
+        if (state.status === 'done') {
+          const caps = state.capabilities || (await studioEngine.bridge.getCapabilities());
+          set({ capabilities: caps });
+          get().showToast(I18N[get().lang].ffmpegUnlockedToast);
+        } else if (state.status === 'error') {
+          if (state.error) get().showToast(state.error, true);
+        } else if (state.status !== 'idle') {
+          startFfmpegPolling();
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set({ ffmpegInstall: { status: 'error', progress: 0, message: msg, error: msg } });
+        get().showToast(msg, true);
+      }
+    },
+    async cancelFfmpegInstall() {
+      stopFfmpegPolling();
+      await studioEngine.bridge.cancelFfmpegInstall();
+      set({ ffmpegInstall: { status: 'idle', progress: 0, message: '' } });
+      get().showToast(I18N[get().lang].ffmpegInstallCanceledToast);
     },
     setCommandPaletteOpen(commandPaletteOpen) {
       set({ commandPaletteOpen });

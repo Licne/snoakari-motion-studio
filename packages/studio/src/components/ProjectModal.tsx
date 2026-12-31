@@ -121,7 +121,7 @@ export const ProjectModal: React.FC = () => {
       ) : (
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-1">
-            <label className="text-[11px] text-[#8b90a0]">{t.projectNameLabel}</label>
+            <label className="text-xs text-[#8b90a0]">{t.projectNameLabel}</label>
             <input
               type="text"
               autoFocus
@@ -136,7 +136,7 @@ export const ProjectModal: React.FC = () => {
           </div>
 
           <div className="flex flex-col gap-1">
-            <label className="text-[11px] text-[#8b90a0]">{t.projectDescLabel}</label>
+            <label className="text-xs text-[#8b90a0]">{t.projectDescLabel}</label>
             <input
               type="text"
               value={desc}
@@ -146,7 +146,7 @@ export const ProjectModal: React.FC = () => {
           </div>
 
           <div className="flex flex-col gap-1">
-            <label className="text-[11px] text-[#8b90a0]">{t.projectDefaultResLabel}</label>
+            <label className="text-xs text-[#8b90a0]">{t.projectDefaultResLabel}</label>
             <StudioSelect value={resId} options={resOptions} onChange={setResId} compact />
           </div>
 

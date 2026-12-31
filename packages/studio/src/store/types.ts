@@ -10,6 +10,8 @@ import type {
   ExportQualityPreset,
   ExportScale,
   ExportVideoContainer,
+  FfmpegInstallMethod,
+  FfmpegInstallState,
   LangCode,
   Mp4Codec,
   PackExportOptions,
@@ -105,6 +107,7 @@ export interface StudioStore {
   exportRangeStart: number;
   exportRangeEnd: number;
   capabilities: ServerCapabilities;
+  ffmpegInstall: FfmpegInstallState;
   exportHistory: ExportFileItem[];
   isExporting: boolean;
   exportFormat: ExportFormat | null;
@@ -126,6 +129,8 @@ export interface StudioStore {
   rightWidth: number;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
+  uiScale: number;
+  settingsModalOpen: boolean;
   exportModalOpen: boolean;
   commandPaletteOpen: boolean;
   presetModalOpen: boolean;
@@ -246,6 +251,13 @@ export interface StudioStore {
   setRightWidth: (w: number) => void;
   toggleLeftCollapsed: () => void;
   toggleRightCollapsed: () => void;
+  resetPanelLayout: () => void;
+  setUiScale: (scale: number) => void;
+  setSettingsModalOpen: (open: boolean) => void;
+  refreshCapabilities: () => Promise<void>;
+  configureFfmpegPath: (ffmpegPath: string) => Promise<boolean>;
+  startFfmpegInstall: (opts?: { method?: FfmpegInstallMethod; mirrorUrl?: string }) => Promise<void>;
+  cancelFfmpegInstall: () => Promise<void>;
   setCommandPaletteOpen: (open: boolean) => void;
   pushDiagnostic: (err: SceneDiagnosticError) => void;
   clearDiagnostics: () => void;

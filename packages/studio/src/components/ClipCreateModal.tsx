@@ -59,7 +59,7 @@ export const ClipCreateModal: React.FC = () => {
     >
       <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-1">
-          <label className="text-[11px] text-[#8b90a0]">{t.clipIdLabel}</label>
+          <label className="text-xs text-[#8b90a0]">{t.clipIdLabel}</label>
           <input
             type="text"
             autoFocus
@@ -74,7 +74,7 @@ export const ClipCreateModal: React.FC = () => {
         </div>
 
         <div className="flex flex-col gap-1">
-          <label className="text-[11px] text-[#8b90a0]">{lang === 'zh' ? '显示名称（可选）' : 'Display Name (optional)'}</label>
+          <label className="text-xs text-[#8b90a0]">{lang === 'zh' ? '显示名称（可选）' : 'Display Name (optional)'}</label>
           <input
             type="text"
             value={name}
@@ -87,12 +87,12 @@ export const ClipCreateModal: React.FC = () => {
         </div>
 
         <div className="flex flex-col gap-1">
-          <label className="text-[11px] text-[#8b90a0]">{t.projectsHeading}</label>
+          <label className="text-xs text-[#8b90a0]">{t.projectsHeading}</label>
           <StudioSelect value={projectId} options={projectOptions} onChange={setProjectId} compact />
         </div>
 
         <div className="flex flex-col gap-1">
-          <label className="text-[11px] text-[#8b90a0]">{t.clipTemplateLabel}</label>
+          <label className="text-xs text-[#8b90a0]">{t.clipTemplateLabel}</label>
           <StudioSelect
             value={template}
             options={templateOptions}

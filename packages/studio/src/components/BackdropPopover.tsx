@@ -67,7 +67,7 @@ export const BackdropPopover: React.FC = () => {
         <button
           type="button"
           disabled={isExporting}
-          className={`inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition disabled:opacity-45 ${
+          className={`inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition disabled:opacity-45 ${
             isActive
               ? 'border-[#6366f1]/50 bg-[#6366f1]/18 text-[#c7d2fe]'
               : 'border-[#252832] bg-[#17191f] text-[#9ea3b4] hover:border-[#3c4152] hover:text-white'
@@ -77,7 +77,7 @@ export const BackdropPopover: React.FC = () => {
           <Layers className="h-3 w-3" />
           <span>{t.backdropBtn}</span>
           {isActive && backdrop.includeInExport && (
-            <span className="rounded bg-red-500/25 px-1 text-[9px] font-bold text-red-300">REC</span>
+            <span className="rounded bg-red-500/25 px-1 text-[0.625rem] font-bold text-red-300">REC</span>
           )}
         </button>
       </Popover.Trigger>
@@ -94,7 +94,7 @@ export const BackdropPopover: React.FC = () => {
               type="button"
               disabled={!backdrop.source}
               onClick={clearBackdrop}
-              className="inline-flex items-center gap-1 text-[11px] text-[#8b90a0] hover:text-red-300 disabled:opacity-35"
+              className="inline-flex items-center gap-1 text-xs text-[#8b90a0] hover:text-red-300 disabled:opacity-35"
             >
               <Trash2 className="h-3 w-3" />
               <span>{t.clearMedia}</span>
@@ -107,14 +107,14 @@ export const BackdropPopover: React.FC = () => {
             ) : (
               <Film className="h-4 w-4 shrink-0 text-[#8b90a0]" />
             )}
-            <div className="min-w-0 flex-1 truncate text-[11.5px] text-[#c4c8d6]" title={currentAsset?.name || backdrop.source}>
+            <div className="min-w-0 flex-1 truncate text-xs text-[#c4c8d6]" title={currentAsset?.name || backdrop.source}>
               {currentAsset?.name ||
                 (backdrop.source ? (backdrop.kind === 'image' ? t.imageLoaded : t.videoLoaded) : t.backdropNone)}
             </div>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex h-6 items-center gap-1 rounded border border-[#2e3240] bg-[#1a1d26] px-2 text-[11px] text-[#eceef4] hover:border-[#4b5166]"
+              className="inline-flex h-6 items-center gap-1 rounded border border-[#2e3240] bg-[#1a1d26] px-2 text-xs text-[#eceef4] hover:border-[#4b5166]"
             >
               <Upload className="h-3 w-3" />
               <span>{t.uploadResource}</span>
@@ -162,7 +162,7 @@ export const BackdropPopover: React.FC = () => {
               </label>
 
               <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between text-[11.5px] text-[#a6abc0]">
+                <div className="flex items-center justify-between text-xs text-[#a6abc0]">
                   <span>{t.backdropOpacity}</span>
                   <span className="tabular-nums font-mono">{Math.round(backdrop.opacity * 100)}%</span>
                 </div>
@@ -178,14 +178,14 @@ export const BackdropPopover: React.FC = () => {
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <span className="text-[11.5px] text-[#a6abc0]">{t.backdropFit}</span>
+                <span className="text-xs text-[#a6abc0]">{t.backdropFit}</span>
                 <div className="grid grid-cols-3 gap-1">
                   {fitOptions.map(opt => (
                     <button
                       key={opt.id}
                       type="button"
                       onClick={() => updateBackdrop({ fit: opt.id })}
-                      className={`h-6 rounded border text-[11px] transition ${
+                      className={`h-6 rounded border text-xs transition ${
                         backdrop.fit === opt.id
                           ? 'border-[#6366f1]/60 bg-[#6366f1]/20 text-[#c7d2fe]'
                           : 'border-[#252832] bg-[#17191f] text-[#8b90a0] hover:text-white'
@@ -199,7 +199,7 @@ export const BackdropPopover: React.FC = () => {
 
               {backdrop.kind === 'video' && (
                 <>
-                  <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#c4c8d6]">
+                  <div className="flex items-center justify-between gap-2 text-xs text-[#c4c8d6]">
                     <span>{t.backdropOffset}</span>
                     <input
                       type="number"
@@ -214,7 +214,7 @@ export const BackdropPopover: React.FC = () => {
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
-                    <label className="flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#d6d9e4]">
+                    <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[#d6d9e4]">
                       <input
                         type="checkbox"
                         checked={backdrop.loop}
@@ -223,7 +223,7 @@ export const BackdropPopover: React.FC = () => {
                       />
                       <span>{t.backdropLoop}</span>
                     </label>
-                    <label className="flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#d6d9e4]">
+                    <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[#d6d9e4]">
                       <input
                         type="checkbox"
                         checked={backdrop.muted}
@@ -235,7 +235,7 @@ export const BackdropPopover: React.FC = () => {
                   </div>
 
                   {!backdrop.muted && (
-                    <div className="flex items-center gap-2 text-[11px] text-[#8b90a0]">
+                    <div className="flex items-center gap-2 text-xs text-[#8b90a0]">
                       <span className="shrink-0">{t.backdropVolume}</span>
                       <input
                         type="range"
@@ -262,7 +262,7 @@ export const BackdropPopover: React.FC = () => {
                   />
                   <span>{t.backdropIncludeExport}</span>
                 </label>
-                <p className="mt-1 text-[10.5px] leading-relaxed text-[#8b90a0]">
+                <p className="mt-1 text-[0.6875rem] leading-relaxed text-[#8b90a0]">
                   {backdrop.includeInExport ? t.backdropIncludeExportHint : t.backdropPreviewOnlyHint}
                 </p>
               </div>

@@ -116,7 +116,7 @@ export const LibraryPanel: React.FC = () => {
       {/* Project Navigation Strip */}
       <div className="flex flex-col gap-1.5 border-b border-[#252832] p-2.5">
         <div className="flex items-center justify-between gap-1">
-          <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#72788c]">
+          <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-[#72788c]">
             {t.projectsHeading}
           </span>
           <div className="flex items-center gap-1">
@@ -124,7 +124,7 @@ export const LibraryPanel: React.FC = () => {
               type="button"
               onClick={() => packImportRef.current?.click()}
               title={t.importPack}
-              className="inline-flex h-6 items-center gap-1 rounded border border-[#252832] bg-[#17191f] px-1.5 text-[11px] text-[#a0a6ba] transition hover:border-[#3c4152] hover:text-white"
+              className="inline-flex h-6 items-center gap-1 rounded border border-[#252832] bg-[#17191f] px-1.5 text-xs text-[#a0a6ba] transition hover:border-[#3c4152] hover:text-white"
             >
               <PackageOpen className="h-3 w-3" />
             </button>
@@ -143,7 +143,7 @@ export const LibraryPanel: React.FC = () => {
               type="button"
               onClick={() => openProjectModal('create')}
               title={t.newProject}
-              className="inline-flex h-6 items-center gap-1 rounded border border-[#252832] bg-[#17191f] px-2 text-[11px] text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white"
+              className="inline-flex h-6 items-center gap-1 rounded border border-[#252832] bg-[#17191f] px-2 text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white"
             >
               <FolderPlus className="h-3 w-3" />
               <span>{t.newProject}</span>
@@ -166,7 +166,7 @@ export const LibraryPanel: React.FC = () => {
               <Layers className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t.allClips}</span>
             </span>
-            <span className="tabular-nums font-mono text-[10.5px] opacity-75">{scenes.length}</span>
+            <span className="tabular-nums font-mono text-[0.6875rem] opacity-75">{scenes.length}</span>
           </button>
 
           <button
@@ -182,7 +182,7 @@ export const LibraryPanel: React.FC = () => {
               <Globe className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t.commonArea}</span>
             </span>
-            <span className="tabular-nums font-mono text-[10.5px] opacity-75">{commonCount}</span>
+            <span className="tabular-nums font-mono text-[0.6875rem] opacity-75">{commonCount}</span>
           </button>
 
           {projects.map(proj => {
@@ -206,7 +206,7 @@ export const LibraryPanel: React.FC = () => {
                   <span className="truncate">{proj.name}</span>
                 </button>
                 <div className="flex items-center gap-1">
-                  <span className="tabular-nums font-mono text-[10.5px] opacity-75 group-hover:hidden">{cnt}</span>
+                  <span className="tabular-nums font-mono text-[0.6875rem] opacity-75 group-hover:hidden">{cnt}</span>
                   <DropdownMenu.Root>
                     <DropdownMenu.Trigger asChild>
                       <button
@@ -308,7 +308,7 @@ export const LibraryPanel: React.FC = () => {
                 key={p.key}
                 type="button"
                 onClick={() => setActiveCategory(p.key)}
-                className={`rounded px-1.5 py-0.5 text-[10.5px] transition ${
+                className={`rounded px-1.5 py-0.5 text-[0.6875rem] transition ${
                   activeCategory === p.key
                     ? 'bg-[#6366f1]/22 text-[#c7d2fe]'
                     : 'bg-[#17191f] text-[#8b90a0] hover:text-white'
@@ -359,7 +359,7 @@ export const LibraryPanel: React.FC = () => {
                 }`}
               >
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="truncate text-[12.5px] font-medium text-[#f0f2f7]">{name}</span>
+                  <span className="truncate text-[0.8125rem] font-medium text-[#f0f2f7]">{name}</span>
                   <div className="flex shrink-0 items-center gap-0.5">
                     <button
                       type="button"
@@ -410,7 +410,7 @@ export const LibraryPanel: React.FC = () => {
                                   <FolderInput className="h-3.5 w-3.5" />
                                   <span>{t.moveClipTo}</span>
                                 </span>
-                                <span className="text-[10px] text-[#7a8094]">▸</span>
+                                <span className="text-[0.6875rem] text-[#7a8094]">▸</span>
                               </DropdownMenu.SubTrigger>
                               <DropdownMenu.Portal>
                                 <DropdownMenu.SubContent
@@ -483,7 +483,7 @@ export const LibraryPanel: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
                   {activeProjectFilter === '__all__' && (
                     <span
                       className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${
@@ -507,7 +507,7 @@ export const LibraryPanel: React.FC = () => {
                   {hasLoop && <Repeat className="h-3 w-3 text-[#6f7588]" />}
                   {hasAudio && <Volume2 className="h-3 w-3 text-[#6f7588]" />}
                 </div>
-                {desc && <p className="truncate text-[11px] text-[#7a8094]">{desc}</p>}
+                {desc && <p className="truncate text-xs text-[#7a8094]">{desc}</p>}
               </div>
             );
           })

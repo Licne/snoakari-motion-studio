@@ -17,6 +17,11 @@
   - **单片段 / 整项目自由打包导入导出**：基于 `fflate` 实现 `.zip` 归档，自由组合「单片段 / 整项目 × 含/不含预设 × 含/不含关联资源」，导入时自动还原项目专属资源并哈希去重合并公共资源。
   - **现代前端工作台重构**：引入 Tailwind CSS v4 + Radix UI + Lucide，重构模块化 Store（含参数 Undo/Redo），实现可拖拽调宽/折叠的左侧「项目切换 / 片段 / 双层资源库（支持拖拽绑定参数与底片）」、支持缩放/平移/安全框与 `Space` 播放暂停 + `←/→` 逐帧的舞台、独立 Export 弹窗、`Ctrl+K` 快捷切换与底部持久化 AI 报错诊断条（一键复制上下文给 AI）。
   - **AI Skill & CLI 同步**：`studio-cli.mjs` 升级完整项目/片段/资源/打包原子命令；`SKILL.md` 保持精简聚焦创作，项目管理命令拆入按需加载的 `references/project-ops.md`。
+- 完成 **界面字号缩放、偏好设置面板与 FFmpeg 一键安装 / ProRes 4444 优化**：
+  - **可缩放排版体系**：修复 `studio.css` 根字号缩水问题并将全站组件迁移至 `rem`（`--ui-scale` 支持 `85% ~ 140%` 自由调节与快捷档位，侧栏宽度等比联动且持久化至 `workspace/state.json`）。
+  - **偏好设置面板（`Ctrl+,`）**：整合字号缩放实时预览、语言、默认预览画质/舞台背景、侧栏重置、快捷键速查与 FFmpeg 工具管理。
+  - **FFmpeg 一键安装与热探测**：服务端新增 `FfmpegManager`，支持一键下载官方便携版至 `workspace/.tools/ffmpeg/`（仅提取单个可执行文件、自动适配 Windows 系统代理、免管理员权限、免重启即时解锁），同时兼容系统 `PATH` / `FFMPEG_PATH` / WinGet 兜底与手动指定路径；导出弹窗未解锁时支持一键直达配置。
+  - **ProRes 4444 色彩准确度与引导**：补齐 BT.709 色彩矩阵/色域标签与 16-bit Alpha 声明，导出弹窗选中 ProRes 4444 时提示使用剪辑软件或 VLC/PotPlayer 播放。
 
 ## Next Suggested Starting Point
 
@@ -24,4 +29,4 @@
 
 ## Open Decisions / Notes
 
-- 如需使用 ProRes 4444 (`.mov`) 直出，在本机安装 FFmpeg 并加入 PATH（或设置环境变量 `FFMPEG_PATH`）即可自动解锁
+- ProRes 4444 (`.mov`) 可直接在 Studio 右上角「偏好设置」（`Ctrl+,`）或导出弹窗提示条一键安装内置便携版 FFmpeg 立即解锁，无需手动配置环境变量或重启服务。
