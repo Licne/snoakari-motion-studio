@@ -32,7 +32,7 @@ Browsers cap simultaneous active WebGL contexts (~16), not shader programs:
 - `lib.createShaderLayer(fragSrc, { key })` automatically **pools all fragment shaders onto a single shared WebGL2 context** (per attribute profile) and resets GL state between passes.
 - Writing 10, 30, or 60 shaders in a long film still consumes only **1 WebGL2 context**—zero context-loss black screens and zero boilerplate disposal logic.
 - Need a custom two-scene transition (e.g. spatial tear, radial zoom blur, fluid dissolve)? Render pass A to an offscreen 2D canvas (or `shaderA.renderTo(null, ...)`) and pass B to another, then pass both canvases directly as `sampler2D` uniforms into your transition shader or composite them on Canvas 2D!
-- Only use `lib.createWebGLLayer()` when you explicitly need a dedicated raw WebGL2 context (e.g. stateful 3D depth rendering), and keep dedicated contexts well under ~8.
+- For custom multi-pass HDR FBOs, instanced geometry/particles, or 3D depth rendering, use `lib.createWebGLLayer()` directly for a dedicated raw WebGL2 context (see [webgl-video-shaders.md](./webgl-video-shaders.md); reuse one dedicated context per pipeline rather than creating dozens of separate contexts).
 
 ---
 

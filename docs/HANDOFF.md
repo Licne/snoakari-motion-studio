@@ -5,8 +5,8 @@
 ## Current Status
 
 - **Active Branch**: `main`
-- **Latest Version**: `v1.3.0`（AGPL-3.0，Public）
-- **Working State**: Clean，全量通过 `npm run check` 及 v1.3 端到端自动化校验
+- **Latest Version**: `v1.3.0`（AGPL-3.0，Public；配套 Skill `v1.7.0`）
+- **Working State**: Clean，全量通过 `npm run check`
 
 ## Recently Completed
 
@@ -32,11 +32,13 @@
 - 完成 **创作渲染核心彻底净化（移除 `defineSequence` 分镜框架，升级共享 WebGL2 上下文池）**：
   - **回归纯引擎哲学**：确立「只由我们规范中间参数层（`meta` + `schema`），非创作走外部接口，创作层只暴露最原本的原生引擎」；彻底移除 `defineSequence` / `ShotModule` / `transitionIn` 与 `sequence` 脚手架模板，创作契约回归唯一极简入口 `defineScene`。
   - **底层透明兜底长片瓶颈**：[webgl.ts](../packages/core/src/lib/webgl.ts) 升级为共享 WebGL2 上下文池（`createShaderLayer` 无论写多少个 Shader 只占 1 个 WebGL2 上下文，且支持 `renderTo(null)` 离屏 2D 快照多 Pass 串联）；[defineScene.ts](../packages/core/src/runtime/defineScene.ts) 原生吸收可选 `audioTracks`（保留 30s 分块流式长音频、任意 Seek 与 `lib.audio` 自动分析）；工作台时间轴由分镜条切换为纯展示、零渲染约束的可选书签 `meta.markers`。
-  - **Skill & 文档瘦身同步**：升级 `SKILL.md` 至 `v1.6.0`，用 `references/scene-api.md` 替换旧 `scene-and-sequence-api.md`，重写 `long-form-production.md` 与 `docs/SCENE_CONTRACT.md` 并同步至本机全局 Skill 目录。
+  - **Skill & 文档瘦身同步**：升级 `SKILL.md` 至 `v1.7.0`（去掉 Step 1–4 访谈与流程指挥，转型为极简环境契约与 CLI 工具手册；`references/webgl-video-shaders.md` 中将原生多 Pass `lib.createWebGLLayer` 与快捷池化 `lib.createShaderLayer` 平权并列），用 `references/scene-api.md` 替换旧 `scene-and-sequence-api.md`，重写 `long-form-production.md` 与 `docs/SCENE_CONTRACT.md` 并同步至本机全局 Skill 目录。
 
 ## Next Suggested Starting Point
 
-- 按 [docs/ROADMAP.md](./docs/ROADMAP.md) 推进 V2.3（Shot 分段哈希缓存 + FFmpeg `concat -c copy` 增量重渲 & 非常规视频 Proxy 代理）、同步公开文档 [README.md](../README.md) / [docs/SCENE_CONTRACT.md](./SCENE_CONTRACT.md) 到最新版本，或基于新技能实测创作新片段/更换内置示例。
+- 新设备 `git pull` 后，若使用全局 Skill，将仓库内 `skills/snoakari-motion-studio/` 同步覆盖至 `~/.gemini/config/skills/snoakari-motion-studio/`（并删除旧遗留 `references/scene-and-sequence-api.md` 如存在），随后运行 `start.bat`（或 `npm install && npm run dev`）即可冷启动。
+- 实测 `v1.7.0` 去流程化 Skill 下的自由创作效果（验证 `createWebGLLayer` 原生多 Pass HDR WebGL2 发挥是否已解除锚定）。
+- 后续迭代方向：按 [docs/ROADMAP.md](./docs/ROADMAP.md) 推进 V2.3（长视频时间分段哈希缓存 + FFmpeg `concat -c copy` 增量重渲 & 非常规视频 Proxy 代理）、更新公开 [README.md](../README.md) 反映 v1.3–v1.7 新能力，或重新设计内置示例 `demo-snoakari`。
 
 ## Open Decisions / Notes
 
