@@ -1,9 +1,14 @@
 import { create } from 'zustand';
 import {
   clamp,
+  computeCompositionAutoDuration,
+  createCompositionScene,
   type AgentExportRequest,
   type AgentSnapshotRequest,
   type AssetRecord,
+  type CompositionItem,
+  type CompositionSpec,
+  type CompositionTrack,
   type ExportFileItem,
   type ExportFinalizeResult,
   type ExportFormat,
@@ -12,7 +17,8 @@ import {
   type PresetEntry,
   type ProjectRecord,
   type SceneMemory,
-  type SceneParams
+  type SceneParams,
+  type WorkspaceMode
 } from '@snoakari/core';
 import { I18N, detectInitialLang, tLabel } from '../i18n/index.js';
 import { studioEngine, type LoadedSceneRecord } from '../engine/controller.js';
@@ -31,6 +37,8 @@ export type { StudioStore } from './types.js';
 export { findLoadedClip } from './helpers.js';
 
 let memorySaveTimer: ReturnType<typeof setTimeout> | null = null;
+let composeSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingComposeSaveKey: string | null = null;
 let prefsSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let ffmpegPollTimer: ReturnType<typeof setInterval> | null = null;
 let telemetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -38,8 +46,23 @@ let batchCancelRequested = false;
 let toastCounter = 0;
 let lastParamEditKey = '';
 let lastParamEditTs = 0;
+let lastComposeUndoKey = '';
+let lastComposeUndoTs = 0;
+
+function makeLocalId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function findComposition(list: CompositionSpec[], scopeKey: string | null | undefined): CompositionSpec | null {
+  if (!scopeKey) return null;
+  return list.find(c => c.scopeKey === scopeKey) || list.find(c => c.id === scopeKey) || null;
+}
 
 function resolveActiveProjectId(state: StudioStore): string | null {
+  if (state.workspaceMode === 'compose') {
+    const activeComp = findComposition(state.compositions, state.activeCompositionKey);
+    if (activeComp?.projectId) return activeComp.projectId;
+  }
   const activeClip = findLoadedClip(state.scenes, state.activeKey);
   if (activeClip?.info.projectId) return activeClip.info.projectId;
   if (state.activeProjectFilter !== '__all__' && state.activeProjectFilter !== '__common__') {
@@ -100,6 +123,8 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         exportScale: s.exportScale,
         lastSceneId: s.activeKey,
         lastProjectFilter: s.activeProjectFilter,
+        lastWorkspaceMode: s.workspaceMode,
+        lastCompositionKey: s.activeCompositionKey,
         leftWidth: s.leftWidth,
         rightWidth: s.rightWidth,
         leftCollapsed: s.leftCollapsed,
@@ -143,13 +168,92 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     }));
   };
 
+  const scheduleComposeSave = (scopeKey: string) => {
+    pendingComposeSaveKey = scopeKey;
+    if (composeSaveTimer) clearTimeout(composeSaveTimer);
+    composeSaveTimer = setTimeout(() => {
+      composeSaveTimer = null;
+      const comp = findComposition(get().compositions, scopeKey);
+      pendingComposeSaveKey = null;
+      if (!comp) return;
+      void studioEngine.bridge
+        .updateComposition(comp.scopeKey, {
+          name: comp.name,
+          description: comp.description,
+          width: comp.width,
+          height: comp.height,
+          fps: comp.fps,
+          duration: comp.duration,
+          tracks: comp.tracks,
+          markers: comp.markers
+        })
+        .catch(err => {
+          console.error('[SnoAkari Compose] Failed to persist composition:', err);
+        });
+    }, 260);
+  };
+
+  const mutateActiveComposition = (
+    mutator: (draft: CompositionSpec) => void,
+    opts?: { undoKey?: string; audioDirty?: boolean; syncSize?: boolean }
+  ) => {
+    const s = get();
+    const cur = findComposition(s.compositions, s.activeCompositionKey);
+    if (!cur) return;
+
+    const now = Date.now();
+    const uKey = opts?.undoKey || '';
+    const coalesce = Boolean(uKey && uKey === lastComposeUndoKey && now - lastComposeUndoTs < 450);
+    lastComposeUndoKey = uKey;
+    lastComposeUndoTs = now;
+
+    const snapshot = structuredClone(cur);
+    const draft = structuredClone(cur);
+    mutator(draft);
+    draft.updatedAt = new Date().toISOString();
+
+    const nextComps = s.compositions.map(c => (c.scopeKey === cur.scopeKey ? draft : c));
+    const nextDuration = Math.max(0.5, draft.duration || s.duration);
+
+    set(st => ({
+      compositions: nextComps,
+      composeUndoStack: coalesce ? st.composeUndoStack : [...st.composeUndoStack.slice(-29), snapshot],
+      composeRedoStack: [],
+      ...(st.workspaceMode === 'compose'
+        ? {
+            duration: nextDuration,
+            logicalW: draft.width || st.logicalW,
+            logicalH: draft.height || st.logicalH,
+            exportRangeStart: clamp(st.exportRangeStart, 0, Math.max(0, nextDuration - 0.1)),
+            exportRangeEnd: st.exportRangeEnabled ? clamp(st.exportRangeEnd, 0.1, nextDuration) : nextDuration
+          }
+        : {})
+    }));
+
+    if (s.workspaceMode === 'compose') {
+      if (opts?.syncSize) {
+        studioEngine.syncCanvasBackingSize();
+      }
+      if (opts?.audioDirty !== false) {
+        studioEngine.invalidateAudioAndWaveform(180);
+      }
+      studioEngine.clampCurrentTimeToDuration(nextDuration);
+      studioEngine.markDirty();
+    }
+    scheduleComposeSave(cur.scopeKey);
+  };
+
+  const resolveClipByScopeKey = (scopeKey: string) => findLoadedClip(get().scenes, scopeKey)?.spec ?? null;
+
   const scheduleTelemetry = (immediate = false) => {
     const flush = () => {
       telemetryTimer = null;
       const s = get();
       if (!s) return;
+      const activeTelemetryKey =
+        s.workspaceMode === 'compose' && s.activeCompositionKey ? `compose:${s.activeCompositionKey}` : s.activeKey;
       void studioEngine.bridge.reportTelemetry({
-        activeKey: s.activeKey,
+        activeKey: activeTelemetryKey,
         playhead: Number(studioEngine.getCurrentTime().toFixed(3)),
         duration: s.duration,
         playing: s.playing,
@@ -184,7 +288,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     getLogicalSize: () => ({ width: get()?.logicalW ?? 1920, height: get()?.logicalH ?? 1080 }),
     getPreviewQuality: () => get()?.previewQuality ?? 'auto',
     getBgMode: () => get()?.bgMode ?? 'checker',
-    getBackdrop: () => get()?.backdrop ?? null,
+    getBackdrop: () => (get()?.workspaceMode === 'compose' ? null : get()?.backdrop ?? null),
     getObsMode: () => get()?.obsMode ?? false,
     getAudioSettings: () => ({ enabled: get()?.sfxEnabled ?? true, volume: get()?.sfxVolume ?? 0.8 }),
     getExportSettings: () => {
@@ -223,6 +327,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
   return {
     booted: false,
     lang: detectInitialLang(),
+    workspaceMode: 'clips',
 
     projects: [],
     activeProjectFilter: '__all__',
@@ -231,6 +336,13 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     activeCategory: '__all__',
     searchQuery: '',
     pinnedIds: [],
+
+    compositions: [],
+    activeCompositionKey: null,
+    selectedTrackId: null,
+    selectedItemId: null,
+    composeUndoStack: [],
+    composeRedoStack: [],
 
     params: {},
     undoStack: [],
@@ -308,8 +420,17 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
     async boot() {
       if (get().booted) return;
-      const [wsState, projects, assets, presetsByScene, sceneEntries, capabilities, exportHistory, ffmpegInstall] =
-        await Promise.all([
+      const [
+        wsState,
+        projects,
+        assets,
+        presetsByScene,
+        sceneEntries,
+        compositions,
+        capabilities,
+        exportHistory,
+        ffmpegInstall
+      ] = await Promise.all([
           studioEngine.bridge.getWorkspaceState().catch(() => ({
             prefs: {} as GlobalPrefs,
             pinnedIds: [] as string[],
@@ -319,6 +440,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
           studioEngine.bridge.listAssets({ scope: 'all' }).catch(() => [] as AssetRecord[]),
           studioEngine.bridge.listAllPresets().catch(() => ({}) as Record<string, PresetEntry[]>),
           studioEngine.bridge.listScenes().catch(() => []),
+          studioEngine.bridge.listCompositions({ scope: 'all' }).catch(() => [] as CompositionSpec[]),
           studioEngine.bridge.getCapabilities().catch(() => ({ ffmpegAvailable: false, proresSupported: false })),
           studioEngine.bridge.listExports().catch(() => [] as ExportFileItem[]),
           studioEngine.bridge
@@ -347,6 +469,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const prefs: GlobalPrefs = wsState.prefs || {};
       const urlParams = new URLSearchParams(window.location.search);
       const urlScene = urlParams.get('scene');
+      const urlCompose = urlParams.get('compose');
       const urlPreset = urlParams.get('preset');
       const urlObs = urlParams.get('obs') === '1';
 
@@ -404,6 +527,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         assets,
         presetsByScene,
         scenes: loaded,
+        compositions,
         obsMode: urlObs
       });
 
@@ -416,23 +540,35 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         startFfmpegPolling();
       }
 
-      if (loaded.length > 0) {
-        const picked =
-          findLoadedClip(loaded, urlScene) ||
-          findLoadedClip(loaded, prefs.lastSceneId) ||
-          loaded[0];
-        await get().selectScene(picked.info.scopeKey, false);
+      const initialClip =
+        findLoadedClip(loaded, urlScene) ||
+        findLoadedClip(loaded, prefs.lastSceneId) ||
+        loaded[0] ||
+        null;
+
+      const requestedComp =
+        findComposition(compositions, urlCompose) ||
+        (prefs.lastWorkspaceMode === 'compose' ? findComposition(compositions, prefs.lastCompositionKey) : null);
+
+      if (requestedComp && !urlScene) {
+        if (initialClip) {
+          set({ activeKey: initialClip.info.scopeKey });
+        }
+        await get().selectComposition(requestedComp.scopeKey, false);
+      } else if (initialClip) {
+        await get().selectScene(initialClip.info.scopeKey, false);
         if (urlPreset) get().applyNamedPreset(urlPreset);
       }
     },
 
     async syncWorkspaceFromServer() {
-      const [projects, assets, presetsByScene, wsState, capabilities] = await Promise.all([
+      const [projects, assets, presetsByScene, wsState, capabilities, serverComps] = await Promise.all([
         studioEngine.bridge.listProjects().catch(() => get().projects),
         studioEngine.bridge.listAssets({ scope: 'all' }).catch(() => get().assets),
         studioEngine.bridge.listAllPresets().catch(() => get().presetsByScene),
         studioEngine.bridge.getWorkspaceState().catch(() => null),
-        studioEngine.bridge.getCapabilities().catch(() => get().capabilities)
+        studioEngine.bridge.getCapabilities().catch(() => get().capabilities),
+        studioEngine.bridge.listCompositions({ scope: 'all' }).catch(() => get().compositions)
       ]);
 
       await studioEngine.preloadPersistedFonts(assets);
@@ -442,15 +578,44 @@ export const useStudioStore = create<StudioStore>((set, get) => {
           ? curFilter
           : '__all__';
 
+      // Preserve any local unsaved debounced composition draft during SSE echo
+      const mergedComps = pendingComposeSaveKey
+        ? serverComps.map(c =>
+            c.scopeKey === pendingComposeSaveKey
+              ? findComposition(get().compositions, pendingComposeSaveKey) || c
+              : c
+          )
+        : serverComps;
+
+      const curCompKey = get().activeCompositionKey;
+      const nextCompKey =
+        curCompKey && mergedComps.some(c => c.scopeKey === curCompKey)
+          ? curCompKey
+          : mergedComps[0]?.scopeKey ?? null;
+
       set({
         projects,
         activeProjectFilter: validFilter,
         assets,
         presetsByScene,
         capabilities,
+        compositions: mergedComps,
+        activeCompositionKey: nextCompKey,
         memoryByScene: wsState?.memory ?? get().memoryByScene
       });
       await get().refreshSceneList();
+      if (get().workspaceMode === 'compose') {
+        const activeComp = findComposition(get().compositions, get().activeCompositionKey);
+        if (activeComp) {
+          set({
+            duration: activeComp.duration,
+            logicalW: activeComp.width,
+            logicalH: activeComp.height
+          });
+          studioEngine.invalidateAudioAndWaveform(120);
+          studioEngine.markDirty();
+        }
+      }
     },
 
     async refreshSceneList() {
@@ -477,6 +642,10 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         }
       }
       set({ scenes: next });
+      if (get().workspaceMode === 'compose') {
+        studioEngine.markDirty();
+        return;
+      }
       const activeKey = get().activeKey;
       if (!activeKey && next.length > 0) {
         await get().selectScene(next[0].info.scopeKey, false);
@@ -508,7 +677,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         if (idx >= 0) nextScenes[idx] = { info: matchInfo, spec: updatedSpec };
         else nextScenes.push({ info: matchInfo, spec: updatedSpec });
 
-        const isActive = get().activeKey === matchInfo.scopeKey;
+        const isActive = get().workspaceMode === 'clips' && get().activeKey === matchInfo.scopeKey;
         if (isActive) {
           const defaults = getDefaultsForScene(updatedSpec);
           const mergedParams = { ...defaults, ...get().params };
@@ -525,6 +694,17 @@ export const useStudioStore = create<StudioStore>((set, get) => {
           get().showToast(I18N[get().lang].hmrUpdated(tLabel(updatedSpec.meta.name, get().lang) || matchInfo.id));
         } else {
           set({ scenes: nextScenes });
+          if (get().workspaceMode === 'compose') {
+            const activeComp = findComposition(get().compositions, get().activeCompositionKey);
+            const usesClip = Boolean(
+              activeComp?.tracks.some(tr => tr.items.some(it => it.clipScopeKey === matchInfo.scopeKey))
+            );
+            if (usesClip) {
+              studioEngine.invalidateAudioAndWaveform(120);
+              studioEngine.markDirty();
+              get().showToast(I18N[get().lang].hmrUpdated(tLabel(updatedSpec.meta.name, get().lang) || matchInfo.id));
+            }
+          }
         }
       } catch (err) {
         console.error('[SnoAkari] HMR reload error:', err);
@@ -539,6 +719,568 @@ export const useStudioStore = create<StudioStore>((set, get) => {
         set({ diagnosticsOpen: true });
         get().showToast(`HMR error (${matchInfo.id}): ${message}`, true);
       }
+    },
+
+    async setWorkspaceMode(mode: WorkspaceMode) {
+      if (get().workspaceMode === mode) return;
+      studioEngine.pause();
+      if (mode === 'compose') {
+        set({ workspaceMode: 'compose' });
+        const s = get();
+        const filterProjId =
+          s.activeProjectFilter !== '__all__' && s.activeProjectFilter !== '__common__'
+            ? s.activeProjectFilter
+            : null;
+        const picked =
+          findComposition(s.compositions, s.activeCompositionKey) ||
+          (filterProjId ? s.compositions.find(c => c.projectId === filterProjId) : null) ||
+          s.compositions[0] ||
+          null;
+        if (picked) {
+          await get().selectComposition(picked.scopeKey, false);
+        } else {
+          set({ activeCompositionKey: null, selectedTrackId: null, selectedItemId: null });
+          await studioEngine.mountScene(null, false);
+          persistPrefs();
+          scheduleTelemetry(true);
+        }
+        return;
+      }
+
+      // Switching back to Clip Workshop
+      set({ workspaceMode: 'clips' });
+      const activeKey = get().activeKey || get().scenes[0]?.info.scopeKey || null;
+      if (activeKey) {
+        await get().selectScene(activeKey, false);
+      } else {
+        await studioEngine.mountScene(null, false);
+        persistPrefs();
+        scheduleTelemetry(true);
+      }
+    },
+
+    async selectComposition(scopeKey, playAudio = false) {
+      const comp = findComposition(get().compositions, scopeKey);
+      if (!comp) return;
+
+      const firstTrack = comp.tracks.find(tr => tr.items.length > 0) || comp.tracks[0] || null;
+      const firstItem = firstTrack?.items[0] || null;
+
+      set({
+        workspaceMode: 'compose',
+        activeCompositionKey: comp.scopeKey,
+        selectedTrackId: firstTrack?.id ?? null,
+        selectedItemId: firstItem?.id ?? null,
+        composeUndoStack: [],
+        composeRedoStack: [],
+        duration: comp.duration,
+        logicalW: comp.width,
+        logicalH: comp.height,
+        exportRangeEnabled: false,
+        exportRangeStart: 0,
+        exportRangeEnd: comp.duration,
+        diagnostics: []
+      });
+
+      persistPrefs();
+      await studioEngine.mountComposition(
+        () => findComposition(get().compositions, comp.scopeKey),
+        resolveClipByScopeKey,
+        false
+      );
+      if (playAudio) studioEngine.replay(true);
+      else studioEngine.seekTo(0);
+      scheduleTelemetry(true);
+    },
+
+    async createComposition(input) {
+      const s = get();
+      const t = I18N[s.lang];
+      const targetProjId =
+        input?.projectId !== undefined
+          ? input.projectId
+          : s.activeProjectFilter !== '__all__' && s.activeProjectFilter !== '__common__'
+            ? s.activeProjectFilter
+            : resolveActiveProjectId(s);
+      const proj = targetProjId ? s.projects.find(p => p.id === targetProjId) : null;
+      const baseName = input?.name?.trim() || `${t.composeDefaultName} ${s.compositions.length + 1}`;
+      try {
+        const created = await studioEngine.bridge.createComposition({
+          ...input,
+          name: baseName,
+          projectId: targetProjId,
+          width: input?.width ?? proj?.defaultWidth ?? 1920,
+          height: input?.height ?? proj?.defaultHeight ?? 1080,
+          fps: input?.fps ?? proj?.defaultFps ?? 30,
+          duration: input?.duration ?? 15
+        });
+        set(st => ({
+          compositions: [created, ...st.compositions.filter(c => c.scopeKey !== created.scopeKey)]
+        }));
+        await get().selectComposition(created.scopeKey, false);
+        get().showToast(t.composeCreated(created.name));
+        return created;
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+        return null;
+      }
+    },
+
+    async duplicateComposition(scopeKey) {
+      try {
+        const dup = await studioEngine.bridge.duplicateComposition(scopeKey);
+        set(st => ({
+          compositions: [dup, ...st.compositions.filter(c => c.scopeKey !== dup.scopeKey)]
+        }));
+        await get().selectComposition(dup.scopeKey, false);
+        get().showToast(I18N[get().lang].composeDuplicated(dup.name));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    async deleteComposition(scopeKey) {
+      const target = findComposition(get().compositions, scopeKey);
+      try {
+        await studioEngine.bridge.deleteComposition(scopeKey);
+        const remaining = get().compositions.filter(c => c.scopeKey !== scopeKey);
+        set({ compositions: remaining });
+        if (get().activeCompositionKey === scopeKey) {
+          if (remaining.length > 0) {
+            await get().selectComposition(remaining[0].scopeKey, false);
+          } else {
+            set({ activeCompositionKey: null, selectedTrackId: null, selectedItemId: null });
+            if (get().workspaceMode === 'compose') {
+              await studioEngine.mountScene(null, false);
+            }
+          }
+        }
+        get().showToast(I18N[get().lang].composeDeleted(target?.name || scopeKey));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+
+    updateCompositionMeta(patch) {
+      mutateActiveComposition(
+        draft => {
+          if (patch.name !== undefined && patch.name.trim()) draft.name = patch.name.trim();
+          if (patch.description !== undefined) draft.description = patch.description.trim() || undefined;
+          if (patch.width !== undefined && patch.width >= 64) draft.width = Math.round(patch.width / 2) * 2;
+          if (patch.height !== undefined && patch.height >= 64) draft.height = Math.round(patch.height / 2) * 2;
+          if (patch.fps !== undefined) draft.fps = patch.fps;
+          if (patch.duration !== undefined && patch.duration >= 0.5) {
+            draft.duration = Math.round(clamp(patch.duration, 0.5, 7200) * 100) / 100;
+          }
+        },
+        { undoKey: 'comp:meta', syncSize: Boolean(patch.width || patch.height) }
+      );
+    },
+
+    selectCompositionItem(selectedTrackId, selectedItemId) {
+      set({ selectedTrackId, selectedItemId });
+    },
+
+    addCompositionTrack(kind, name) {
+      mutateActiveComposition(draft => {
+        const sameKindCount = draft.tracks.filter(tr => tr.kind === kind).length;
+        const track: CompositionTrack = {
+          id: makeLocalId(kind === 'audio' ? 'a' : 'v'),
+          name: name?.trim() || `${kind === 'audio' ? 'A' : 'V'}${sameKindCount + 1}`,
+          kind,
+          enabled: true,
+          muted: false,
+          solo: false,
+          locked: false,
+          volume: 1,
+          opacity: 1,
+          items: []
+        };
+        if (kind === 'visual') {
+          // Append visual track at the top of the visual stack (before audio tracks)
+          const firstAudioIdx = draft.tracks.findIndex(tr => tr.kind === 'audio');
+          if (firstAudioIdx >= 0) draft.tracks.splice(firstAudioIdx, 0, track);
+          else draft.tracks.push(track);
+        } else {
+          draft.tracks.push(track);
+        }
+        set({ selectedTrackId: track.id, selectedItemId: null });
+      });
+    },
+
+    updateCompositionTrack(trackId, patch) {
+      mutateActiveComposition(
+        draft => {
+          const tr = draft.tracks.find(x => x.id === trackId);
+          if (!tr) return;
+          Object.assign(tr, patch);
+        },
+        { undoKey: `track:${trackId}` }
+      );
+    },
+
+    moveCompositionTrack(trackId, direction) {
+      mutateActiveComposition(draft => {
+        const target = draft.tracks.find(t => t.id === trackId);
+        if (!target) return;
+        const sameKindIndices: number[] = [];
+        draft.tracks.forEach((tr, idx) => {
+          if (tr.kind === target.kind) sameKindIndices.push(idx);
+        });
+        const posInKind = sameKindIndices.findIndex(idx => draft.tracks[idx].id === trackId);
+        if (posInKind < 0) return;
+        // For visual tracks: higher array index = higher visual layer ('up' moves to higher index)
+        // For audio tracks: 'up' moves to earlier index in audio group
+        const swapPos =
+          target.kind === 'visual'
+            ? direction === 'up'
+              ? posInKind + 1
+              : posInKind - 1
+            : direction === 'up'
+              ? posInKind - 1
+              : posInKind + 1;
+        if (swapPos < 0 || swapPos >= sameKindIndices.length) return;
+        const a = sameKindIndices[posInKind];
+        const b = sameKindIndices[swapPos];
+        const tmp = draft.tracks[a];
+        draft.tracks[a] = draft.tracks[b];
+        draft.tracks[b] = tmp;
+      });
+    },
+
+    deleteCompositionTrack(trackId) {
+      mutateActiveComposition(draft => {
+        const idx = draft.tracks.findIndex(t => t.id === trackId);
+        if (idx < 0) return;
+        draft.tracks.splice(idx, 1);
+        if (get().selectedTrackId === trackId) {
+          set({ selectedTrackId: null, selectedItemId: null });
+        }
+      });
+    },
+
+    addClipToComposition(clipScopeKey, opts) {
+      const rec = findLoadedClip(get().scenes, clipScopeKey);
+      if (!rec) return;
+      const s = get();
+      const preset = opts?.presetName
+        ? (s.presetsByScene[rec.info.scopeKey] || []).find(p => p.name === opts.presetName)
+        : undefined;
+      const clipName = tLabel(rec.spec.meta.name, s.lang) || rec.info.id;
+      const clipDur = Math.max(0.5, preset?.duration ?? rec.spec.meta.defaultDuration ?? 5);
+      const isLoopDefault = Boolean(rec.spec.meta.defaultLoop);
+      const startSec = Math.max(0, Math.round((opts?.start ?? studioEngine.getCurrentTime()) * 100) / 100);
+      const newItemId = makeLocalId('clip');
+
+      mutateActiveComposition(draft => {
+        let track = opts?.trackId ? draft.tracks.find(tr => tr.id === opts.trackId && tr.kind === 'visual') : undefined;
+        if (!track && s.selectedTrackId) {
+          track = draft.tracks.find(tr => tr.id === s.selectedTrackId && tr.kind === 'visual' && !tr.locked);
+        }
+        if (!track) {
+          // Prefer a visual track without overlap at startSec, or top unlocked visual track
+          const visualTracks = draft.tracks.filter(tr => tr.kind === 'visual' && !tr.locked);
+          track =
+            visualTracks.find(
+              tr => !tr.items.some(it => startSec < it.start + it.duration - 0.05 && startSec + clipDur > it.start + 0.05)
+            ) || visualTracks[visualTracks.length - 1];
+        }
+        if (!track) {
+          track = {
+            id: makeLocalId('v'),
+            name: `V${draft.tracks.filter(tr => tr.kind === 'visual').length + 1}`,
+            kind: 'visual',
+            enabled: true,
+            items: []
+          };
+          const firstAudio = draft.tracks.findIndex(tr => tr.kind === 'audio');
+          if (firstAudio >= 0) draft.tracks.splice(firstAudio, 0, track);
+          else draft.tracks.push(track);
+        }
+
+        const item: CompositionItem = {
+          id: newItemId,
+          name: preset ? `${clipName} · ${preset.name}` : clipName,
+          kind: 'clip',
+          enabled: true,
+          start: startSec,
+          duration: clipDur,
+          opacity: 1,
+          x: 0,
+          y: 0,
+          scale: 1,
+          blendMode: 'source-over',
+          muted: false,
+          volume: 1,
+          clipScopeKey: rec.info.scopeKey,
+          presetName: preset?.name,
+          params: preset ? { ...preset.params } : {},
+          timingMode: isLoopDefault ? 'loop' : 'stretch',
+          loopDuration: clipDur
+        };
+        track.items.push(item);
+        track.items.sort((a, b) => a.start - b.start);
+
+        const neededEnd = startSec + clipDur;
+        if (neededEnd > draft.duration) {
+          draft.duration = Math.ceil(neededEnd * 10) / 10;
+        }
+        set({ selectedTrackId: track.id, selectedItemId: newItemId });
+      });
+    },
+
+    addAssetToComposition(asset, opts) {
+      if (asset.kind !== 'video' && asset.kind !== 'image' && asset.kind !== 'audio') return;
+      const s = get();
+      const targetKind = asset.kind === 'audio' ? 'audio' : 'visual';
+      const defaultDur =
+        asset.kind === 'image'
+          ? 5
+          : Math.max(0.5, Number.isFinite(asset.duration) && (asset.duration || 0) > 0.1 ? Number(asset.duration) : 10);
+      const startSec = Math.max(0, Math.round((opts?.start ?? studioEngine.getCurrentTime()) * 100) / 100);
+      const newItemId = makeLocalId(asset.kind);
+
+      mutateActiveComposition(draft => {
+        let track = opts?.trackId ? draft.tracks.find(tr => tr.id === opts.trackId && tr.kind === targetKind) : undefined;
+        if (!track && s.selectedTrackId) {
+          track = draft.tracks.find(tr => tr.id === s.selectedTrackId && tr.kind === targetKind && !tr.locked);
+        }
+        if (!track) {
+          const candidates = draft.tracks.filter(tr => tr.kind === targetKind && !tr.locked);
+          track =
+            candidates.find(
+              tr => !tr.items.some(it => startSec < it.start + it.duration - 0.05 && startSec + defaultDur > it.start + 0.05)
+            ) || candidates[0];
+        }
+        if (!track) {
+          track = {
+            id: makeLocalId(targetKind === 'audio' ? 'a' : 'v'),
+            name: `${targetKind === 'audio' ? 'A' : 'V'}${draft.tracks.filter(tr => tr.kind === targetKind).length + 1}`,
+            kind: targetKind,
+            enabled: true,
+            items: []
+          };
+          if (targetKind === 'visual') {
+            const firstAudio = draft.tracks.findIndex(tr => tr.kind === 'audio');
+            if (firstAudio >= 0) draft.tracks.splice(firstAudio, 0, track);
+            else draft.tracks.push(track);
+          } else {
+            draft.tracks.push(track);
+          }
+        }
+
+        const item: CompositionItem = {
+          id: newItemId,
+          name: asset.name,
+          kind: asset.kind as 'video' | 'image' | 'audio',
+          enabled: true,
+          start: startSec,
+          duration: Math.round(defaultDur * 100) / 100,
+          opacity: 1,
+          x: 0,
+          y: 0,
+          scale: 1,
+          blendMode: 'source-over',
+          fit: 'contain',
+          muted: false,
+          volume: 1,
+          assetRef: asset.ref,
+          mediaOffset: 0,
+          loop: false
+        };
+        track.items.push(item);
+        track.items.sort((a, b) => a.start - b.start);
+
+        const neededEnd = startSec + item.duration;
+        if (neededEnd > draft.duration) {
+          draft.duration = Math.ceil(neededEnd * 10) / 10;
+        }
+        set({ selectedTrackId: track.id, selectedItemId: newItemId });
+      });
+    },
+
+    updateCompositionItem(itemId, patch, opts) {
+      mutateActiveComposition(
+        draft => {
+          for (const tr of draft.tracks) {
+            const it = tr.items.find(x => x.id === itemId);
+            if (!it) continue;
+            Object.assign(it, patch);
+            if (it.start < 0) it.start = 0;
+            if (it.duration < 0.05) it.duration = 0.05;
+            it.start = Math.round(it.start * 1000) / 1000;
+            it.duration = Math.round(it.duration * 1000) / 1000;
+            tr.items.sort((a, b) => a.start - b.start);
+            break;
+          }
+        },
+        { undoKey: opts?.undoKey ?? `item:${itemId}`, audioDirty: opts?.audioDirty }
+      );
+    },
+
+    updateCompositionItemParam(itemId, paramKey, value) {
+      mutateActiveComposition(
+        draft => {
+          for (const tr of draft.tracks) {
+            const it = tr.items.find(x => x.id === itemId);
+            if (!it) continue;
+            it.params = { ...(it.params || {}), [paramKey]: value };
+            break;
+          }
+        },
+        { undoKey: `itemParam:${itemId}:${paramKey}`, audioDirty: true }
+      );
+    },
+
+    resetCompositionItemParam(itemId, paramKey) {
+      mutateActiveComposition(
+        draft => {
+          for (const tr of draft.tracks) {
+            const it = tr.items.find(x => x.id === itemId);
+            if (!it || !it.params) continue;
+            const next = { ...it.params };
+            delete next[paramKey];
+            it.params = next;
+            break;
+          }
+        },
+        { undoKey: `itemParamReset:${itemId}:${paramKey}`, audioDirty: true }
+      );
+    },
+
+    applyPresetToCompositionItem(itemId, presetName) {
+      const s = get();
+      const comp = findComposition(s.compositions, s.activeCompositionKey);
+      if (!comp) return;
+      let clipKey = '';
+      for (const tr of comp.tracks) {
+        const it = tr.items.find(x => x.id === itemId);
+        if (it?.clipScopeKey) {
+          clipKey = it.clipScopeKey;
+          break;
+        }
+      }
+      if (!clipKey) return;
+      const preset = (s.presetsByScene[clipKey] || []).find(p => p.name === presetName);
+      if (!preset) return;
+
+      mutateActiveComposition(draft => {
+        for (const tr of draft.tracks) {
+          const it = tr.items.find(x => x.id === itemId);
+          if (!it) continue;
+          it.presetName = preset.name;
+          it.params = { ...(preset.params || {}) };
+          break;
+        }
+      });
+    },
+
+    moveCompositionItemToTrack(itemId, targetTrackId, newStart) {
+      mutateActiveComposition(
+        draft => {
+          let found: CompositionItem | null = null;
+          let srcTrack: CompositionTrack | null = null;
+          for (const tr of draft.tracks) {
+            const idx = tr.items.findIndex(x => x.id === itemId);
+            if (idx >= 0) {
+              found = tr.items[idx];
+              srcTrack = tr;
+              break;
+            }
+          }
+          const destTrack = draft.tracks.find(tr => tr.id === targetTrackId);
+          if (!found || !srcTrack || !destTrack || destTrack.locked) return;
+          const itemIsAudio = found.kind === 'audio';
+          if ((itemIsAudio && destTrack.kind !== 'audio') || (!itemIsAudio && destTrack.kind !== 'visual')) {
+            return;
+          }
+          if (newStart !== undefined) {
+            found.start = Math.max(0, Math.round(newStart * 1000) / 1000);
+          }
+          if (srcTrack.id !== destTrack.id) {
+            srcTrack.items = srcTrack.items.filter(x => x.id !== itemId);
+            destTrack.items.push(found);
+          }
+          destTrack.items.sort((a, b) => a.start - b.start);
+          set({ selectedTrackId: destTrack.id, selectedItemId: found.id });
+        },
+        { undoKey: `moveItem:${itemId}` }
+      );
+    },
+
+    duplicateCompositionItem(itemId) {
+      mutateActiveComposition(draft => {
+        for (const tr of draft.tracks) {
+          const it = tr.items.find(x => x.id === itemId);
+          if (!it) continue;
+          const copy: CompositionItem = {
+            ...structuredClone(it),
+            id: makeLocalId(it.kind),
+            start: Math.round((it.start + it.duration) * 1000) / 1000
+          };
+          tr.items.push(copy);
+          tr.items.sort((a, b) => a.start - b.start);
+          if (copy.start + copy.duration > draft.duration) {
+            draft.duration = Math.ceil((copy.start + copy.duration) * 10) / 10;
+          }
+          set({ selectedTrackId: tr.id, selectedItemId: copy.id });
+          break;
+        }
+      });
+    },
+
+    splitCompositionItemAtPlayhead(itemId) {
+      const tNow = Math.round(studioEngine.getCurrentTime() * 1000) / 1000;
+      mutateActiveComposition(draft => {
+        for (const tr of draft.tracks) {
+          const it = tr.items.find(x => x.id === itemId);
+          if (!it) continue;
+          const end = it.start + it.duration;
+          if (tNow <= it.start + 0.08 || tNow >= end - 0.08) return;
+          const leftDur = Math.round((tNow - it.start) * 1000) / 1000;
+          const rightDur = Math.round((end - tNow) * 1000) / 1000;
+          const rightCopy: CompositionItem = {
+            ...structuredClone(it),
+            id: makeLocalId(it.kind),
+            start: tNow,
+            duration: rightDur
+          };
+          if (it.kind === 'video' || it.kind === 'audio') {
+            rightCopy.mediaOffset = Math.round(((it.mediaOffset ?? 0) + leftDur) * 1000) / 1000;
+          }
+          it.duration = leftDur;
+          tr.items.push(rightCopy);
+          tr.items.sort((a, b) => a.start - b.start);
+          set({ selectedTrackId: tr.id, selectedItemId: rightCopy.id });
+          break;
+        }
+      });
+    },
+
+    deleteCompositionItem(itemId) {
+      mutateActiveComposition(draft => {
+        for (const tr of draft.tracks) {
+          const before = tr.items.length;
+          tr.items = tr.items.filter(x => x.id !== itemId);
+          if (tr.items.length !== before) {
+            if (get().selectedItemId === itemId) {
+              set({ selectedItemId: null });
+            }
+            break;
+          }
+        }
+      });
+    },
+
+    fitCompositionDurationToTracks() {
+      mutateActiveComposition(draft => {
+        draft.duration = computeCompositionAutoDuration(draft);
+      });
+    },
+
+    async openClipInWorkshop(clipScopeKey) {
+      set({ workspaceMode: 'clips' });
+      await get().selectScene(clipScopeKey, false);
     },
 
     // Projects
@@ -649,6 +1391,7 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       const backdrop = normalizeBackdrop(savedMem?.backdrop);
 
       set({
+        workspaceMode: 'clips',
         activeKey: scopeKey,
         params,
         undoStack: [],
@@ -780,6 +1523,25 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
     undoParam() {
       const s = get();
+      if (s.workspaceMode === 'compose') {
+        const cur = findComposition(s.compositions, s.activeCompositionKey);
+        if (!cur || s.composeUndoStack.length === 0) return;
+        const prev = s.composeUndoStack[s.composeUndoStack.length - 1];
+        set({
+          compositions: s.compositions.map(c => (c.scopeKey === cur.scopeKey ? prev : c)),
+          composeUndoStack: s.composeUndoStack.slice(0, -1),
+          composeRedoStack: [...s.composeRedoStack.slice(-29), structuredClone(cur)],
+          duration: prev.duration,
+          logicalW: prev.width,
+          logicalH: prev.height
+        });
+        studioEngine.syncCanvasBackingSize();
+        studioEngine.invalidateAudioAndWaveform(150);
+        studioEngine.clampCurrentTimeToDuration(prev.duration);
+        studioEngine.markDirty();
+        scheduleComposeSave(cur.scopeKey);
+        return;
+      }
       if (!s.activeKey || s.undoStack.length === 0) return;
       const prev = s.undoStack[s.undoStack.length - 1];
       set({
@@ -794,6 +1556,25 @@ export const useStudioStore = create<StudioStore>((set, get) => {
 
     redoParam() {
       const s = get();
+      if (s.workspaceMode === 'compose') {
+        const cur = findComposition(s.compositions, s.activeCompositionKey);
+        if (!cur || s.composeRedoStack.length === 0) return;
+        const next = s.composeRedoStack[s.composeRedoStack.length - 1];
+        set({
+          compositions: s.compositions.map(c => (c.scopeKey === cur.scopeKey ? next : c)),
+          composeRedoStack: s.composeRedoStack.slice(0, -1),
+          composeUndoStack: [...s.composeUndoStack.slice(-29), structuredClone(cur)],
+          duration: next.duration,
+          logicalW: next.width,
+          logicalH: next.height
+        });
+        studioEngine.syncCanvasBackingSize();
+        studioEngine.invalidateAudioAndWaveform(150);
+        studioEngine.clampCurrentTimeToDuration(next.duration);
+        studioEngine.markDirty();
+        scheduleComposeSave(cur.scopeKey);
+        return;
+      }
       if (!s.activeKey || s.redoStack.length === 0) return;
       const next = s.redoStack[s.redoStack.length - 1];
       set({
@@ -896,6 +1677,13 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     },
 
     setResPresetId(resPresetId) {
+      if (get().workspaceMode === 'compose') {
+        const res = computeResolution(null, resPresetId, get().customW, get().customH);
+        set({ resPresetId: res.effectivePresetId, logicalW: res.logicalW, logicalH: res.logicalH });
+        get().updateCompositionMeta({ width: res.logicalW, height: res.logicalH });
+        persistPrefs();
+        return;
+      }
       const activeSpec = findLoadedClip(get().scenes, get().activeKey)?.spec || null;
       const res = computeResolution(activeSpec, resPresetId, get().customW, get().customH);
       set({ resPresetId: res.effectivePresetId, logicalW: res.logicalW, logicalH: res.logicalH });
@@ -907,6 +1695,12 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     setCustomResolution(w, h) {
       const cw = clamp(Math.round((w || 1920) / 2) * 2, 240, 7680);
       const ch = clamp(Math.round((h || 1080) / 2) * 2, 240, 7680);
+      if (get().workspaceMode === 'compose') {
+        set({ customW: cw, customH: ch, resPresetId: 'custom', logicalW: cw, logicalH: ch });
+        get().updateCompositionMeta({ width: cw, height: ch });
+        persistPrefs();
+        return;
+      }
       const activeSpec = findLoadedClip(get().scenes, get().activeKey)?.spec || null;
       const res = computeResolution(activeSpec, 'custom', cw, ch);
       set({ customW: cw, customH: ch, resPresetId: res.effectivePresetId, logicalW: res.logicalW, logicalH: res.logicalH });
@@ -939,6 +1733,11 @@ export const useStudioStore = create<StudioStore>((set, get) => {
     },
 
     setDuration(dur) {
+      if (get().workspaceMode === 'compose') {
+        const clamped = clamp(Number.isFinite(dur) ? dur : 15, 0.5, 7200);
+        get().updateCompositionMeta({ duration: clamped });
+        return;
+      }
       const activeSpec = findLoadedClip(get().scenes, get().activeKey)?.spec || null;
       const min = activeSpec?.meta.minDuration ?? 0.5;
       const max = activeSpec?.meta.maxDuration ?? 3600;
@@ -1653,7 +2452,52 @@ export const useStudioStore = create<StudioStore>((set, get) => {
       try {
         if (cmd.action === 'snapshot') {
           const req = (cmd.payload || {}) as AgentSnapshotRequest;
-          let targetKey = req.scopeKey || get().activeKey;
+          const s0 = get();
+          const rawTarget =
+            req.scopeKey ||
+            (s0.workspaceMode === 'compose' && s0.activeCompositionKey ? `compose:${s0.activeCompositionKey}` : s0.activeKey);
+
+          if (rawTarget && rawTarget.startsWith('compose:')) {
+            const compKey = rawTarget.slice('compose:'.length);
+            let comp = findComposition(get().compositions, compKey);
+            if (!comp) {
+              await get().syncWorkspaceFromServer();
+              comp = findComposition(get().compositions, compKey);
+            }
+            if (!comp) {
+              throw new Error(`Composition not found in Studio: ${compKey}`);
+            }
+            const compSpec = createCompositionScene(comp, {
+              media: studioEngine.media,
+              video: studioEngine.video,
+              subtitles: studioEngine.subtitles,
+              audioAnalysis: studioEngine.audioAnalysis,
+              resolveClip: resolveClipByScopeKey
+            });
+            const s = get();
+            const isActiveScene = s.workspaceMode === 'compose' && s.activeCompositionKey === comp.scopeKey;
+            const output = await studioEngine.renderAgentSnapshot({
+              scopeKey: `compose:${comp.scopeKey}`,
+              spec: compSpec,
+              isActiveScene,
+              duration: comp.duration,
+              params: {},
+              logicalWidth: typeof req.width === 'number' && req.width >= 64 ? Math.round(req.width) : comp.width,
+              logicalHeight: typeof req.height === 'number' && req.height >= 64 ? Math.round(req.height) : comp.height,
+              bgMode: req.bgMode || s.bgMode,
+              backdrop: null,
+              req
+            });
+            await studioEngine.bridge.submitAgentCommandResult(cmd.reqId, {
+              ok: true,
+              data: output.data,
+              imageBlob: output.pngBlob,
+              imageFileName: output.imageFileName
+            });
+            return;
+          }
+
+          let targetKey = rawTarget;
           let rec = findLoadedClip(get().scenes, targetKey);
           if (!rec) {
             await get().syncWorkspaceFromServer();
@@ -1737,7 +2581,71 @@ export const useStudioStore = create<StudioStore>((set, get) => {
             throw new Error('Studio is currently running another export job.');
           }
           const req = (cmd.payload || {}) as AgentExportRequest;
-          let targetKey = req.scopeKey || get().activeKey;
+          const s0 = get();
+          const rawTarget =
+            req.scopeKey ||
+            (s0.workspaceMode === 'compose' && s0.activeCompositionKey ? `compose:${s0.activeCompositionKey}` : s0.activeKey);
+
+          if (rawTarget && rawTarget.startsWith('compose:')) {
+            const compKey = rawTarget.slice('compose:'.length);
+            let comp = findComposition(get().compositions, compKey);
+            if (!comp) {
+              await get().syncWorkspaceFromServer();
+              comp = findComposition(get().compositions, compKey);
+            }
+            if (!comp) {
+              throw new Error(`Composition not found in Studio: ${compKey}`);
+            }
+            const prevMode = get().workspaceMode;
+            const prevCompKey = get().activeCompositionKey;
+            const prevClipKey = get().activeKey;
+            const prevTime = studioEngine.getCurrentTime();
+            const format: ExportFormat = req.format || get().exportContainer;
+            try {
+              if (get().workspaceMode !== 'compose' || get().activeCompositionKey !== comp.scopeKey) {
+                await get().selectComposition(comp.scopeKey, false);
+                studioEngine.pause();
+              }
+              set({
+                isExporting: true,
+                exportFormat: format,
+                exportProgress: { phase: 'warmup', currentFrame: 0, totalFrames: 1, fps: 0, etaSec: 0 }
+              });
+              const result = await studioEngine.runExport(
+                format,
+                progress => set({ exportProgress: progress }),
+                {
+                  fps: req.fps ?? comp.fps,
+                  quality: req.quality,
+                  scale: req.scale,
+                  bgMode: req.bgMode,
+                  atTime: req.atTime,
+                  fileNamePrefix: `compose_${comp.id}`
+                }
+              );
+              if (!result) throw new Error('Export was canceled');
+              set({ lastExport: result });
+              void get().refreshExportHistory();
+              await studioEngine.bridge.submitAgentCommandResult(cmd.reqId, {
+                ok: true,
+                data: { scopeKey: `compose:${comp.scopeKey}`, format, ...result }
+              });
+            } finally {
+              set({ isExporting: false, exportFormat: null, exportProgress: null });
+              if (prevMode === 'clips' && prevClipKey) {
+                await get().selectScene(prevClipKey, false);
+                studioEngine.pause();
+                studioEngine.seekTo(prevTime);
+              } else if (prevCompKey && prevCompKey !== comp.scopeKey) {
+                await get().selectComposition(prevCompKey, false);
+                studioEngine.pause();
+                studioEngine.seekTo(prevTime);
+              }
+            }
+            return;
+          }
+
+          let targetKey = rawTarget;
           let rec = findLoadedClip(get().scenes, targetKey);
           if (!rec) {
             await get().syncWorkspaceFromServer();

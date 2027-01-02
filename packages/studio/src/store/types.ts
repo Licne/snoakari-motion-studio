@@ -4,6 +4,11 @@ import type {
   AssetRecord,
   BatchExportItem,
   BgMode,
+  CompositionItem,
+  CompositionSpec,
+  CompositionTrack,
+  CompositionTrackKind,
+  CreateCompositionInput,
   ExportFileItem,
   ExportFinalizeResult,
   ExportFormat,
@@ -26,7 +31,9 @@ import type {
   SceneParams,
   ServerCapabilities,
   StageBackdropConfig,
-  WebmCodec
+  UpdateCompositionPatch,
+  WebmCodec,
+  WorkspaceMode
 } from '@snoakari/core';
 import type { LoadedSceneRecord } from '../engine/controller.js';
 
@@ -71,6 +78,7 @@ export interface BatchExportProgressState {
 export interface StudioStore {
   booted: boolean;
   lang: LangCode;
+  workspaceMode: WorkspaceMode;
 
   // Projects & Clips
   projects: ProjectRecord[];
@@ -81,6 +89,14 @@ export interface StudioStore {
   activeCategory: string;
   searchQuery: string;
   pinnedIds: string[];
+
+  // Compose Station (Multi-Track Compositions)
+  compositions: CompositionSpec[];
+  activeCompositionKey: string | null;
+  selectedTrackId: string | null;
+  selectedItemId: string | null;
+  composeUndoStack: CompositionSpec[];
+  composeRedoStack: CompositionSpec[];
 
   // Params + Undo/Redo
   params: SceneParams;
@@ -158,6 +174,38 @@ export interface StudioStore {
   syncWorkspaceFromServer: () => Promise<void>;
   refreshSceneList: () => Promise<void>;
   hotReloadScene: (scopeKeyOrId: string, ts: number) => Promise<void>;
+  setWorkspaceMode: (mode: WorkspaceMode) => Promise<void>;
+
+  // Compose Station
+  selectComposition: (scopeKey: string, playAudio?: boolean) => Promise<void>;
+  createComposition: (input?: Partial<CreateCompositionInput>) => Promise<CompositionSpec | null>;
+  duplicateComposition: (scopeKey: string) => Promise<void>;
+  deleteComposition: (scopeKey: string) => Promise<void>;
+  updateCompositionMeta: (patch: UpdateCompositionPatch) => void;
+  selectCompositionItem: (trackId: string | null, itemId: string | null) => void;
+  addCompositionTrack: (kind: CompositionTrackKind, name?: string) => void;
+  updateCompositionTrack: (trackId: string, patch: Partial<Omit<CompositionTrack, 'id' | 'items'>>) => void;
+  moveCompositionTrack: (trackId: string, direction: 'up' | 'down') => void;
+  deleteCompositionTrack: (trackId: string) => void;
+  addClipToComposition: (
+    clipScopeKey: string,
+    opts?: { trackId?: string; start?: number; presetName?: string }
+  ) => void;
+  addAssetToComposition: (asset: AssetRecord, opts?: { trackId?: string; start?: number }) => void;
+  updateCompositionItem: (
+    itemId: string,
+    patch: Partial<CompositionItem>,
+    opts?: { undoKey?: string; audioDirty?: boolean }
+  ) => void;
+  updateCompositionItemParam: (itemId: string, paramKey: string, value: unknown) => void;
+  resetCompositionItemParam: (itemId: string, paramKey: string) => void;
+  applyPresetToCompositionItem: (itemId: string, presetName: string) => void;
+  moveCompositionItemToTrack: (itemId: string, targetTrackId: string, newStart?: number) => void;
+  duplicateCompositionItem: (itemId: string) => void;
+  splitCompositionItemAtPlayhead: (itemId: string) => void;
+  deleteCompositionItem: (itemId: string) => void;
+  fitCompositionDurationToTracks: () => void;
+  openClipInWorkshop: (clipScopeKey: string) => Promise<void>;
 
   // Projects
   setActiveProjectFilter: (filter: ProjectFilterValue) => void;

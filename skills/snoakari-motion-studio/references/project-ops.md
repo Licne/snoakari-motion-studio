@@ -86,3 +86,24 @@ node "<skill-dir>/scripts/studio-cli.mjs" pack export --type clip --project cybe
 node "<skill-dir>/scripts/studio-cli.mjs" pack import "workspace/exports/project-cyber-ep12_2026-12-31.zip"
 node "<skill-dir>/scripts/studio-cli.mjs" pack import "workspace/exports/clip-intro-title.zip" --project cyber-ep12
 ```
+
+---
+
+## 5. Multi-Track Compositions (Compose Station)
+
+Stack multiple clips (with independent per-instance parameters/presets), videos, images, and audio across visual/audio tracks, then export a single final MP4 or one transparent master overlay (`ProRes 4444` / `WebM Alpha`):
+
+```bash
+# List & create compositions
+node "<skill-dir>/scripts/studio-cli.mjs" compose list --project cyber-ep12
+node "<skill-dir>/scripts/studio-cli.mjs" compose create "Ep.12 Main" --id ep12-main --project cyber-ep12 --duration 30 --fps 30
+
+# Add a track or place a clip/media item on a track
+node "<skill-dir>/scripts/studio-cli.mjs" compose add-track project/cyber-ep12/ep12-main --kind visual --name "V4 · Stinger"
+node "<skill-dir>/scripts/studio-cli.mjs" compose add-item project/cyber-ep12/ep12-main --kind clip --clip project/cyber-ep12/intro-title --track v3 --start 2.0 --duration 4.5 --timing stretch --params '{"title":"Game #1"}'
+node "<skill-dir>/scripts/studio-cli.mjs" compose add-item project/cyber-ep12/ep12-main --kind audio --asset asset://project/cyber-ep12/aud_abc123 --track a1 --start 0 --duration 30
+
+# Snapshot or render a composition directly via CLI (prefix with compose:)
+node "<skill-dir>/scripts/studio-cli.mjs" snapshot compose:project/cyber-ep12/ep12-main --frames 6
+node "<skill-dir>/scripts/studio-cli.mjs" render compose:project/cyber-ep12/ep12-main --format mp4
+```

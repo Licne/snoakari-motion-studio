@@ -187,6 +187,9 @@ export async function renderAudioOffline(opts: OfflineAudioRenderOptions): Promi
 
   // Use windowed rendering directly if scene provides `scheduleAudioWindow`
   if (typeof scene.scheduleAudioWindow === 'function') {
+    if (volume > 0 && typeof scene.prepareAudio === 'function') {
+      await scene.prepareAudio();
+    }
     const totalSamples = Math.max(1, Math.round(sampleRate * clipDuration));
     const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
     await media.predecodeAudioForContext(offline, audioDataSources);
@@ -306,6 +309,9 @@ async function streamRenderedAudioToSource(
   }
 
   // Long-form chunked streaming offline audio rendering (30s windows -> ~11MB RAM)
+  if (effectiveSceneVol > 0 && typeof scene.prepareAudio === 'function') {
+    await scene.prepareAudio();
+  }
   const yielder = new UnthrottledYielder();
   try {
     for (let wStart = rangeStart; wStart < rangeEnd - 0.0005; wStart += AUDIO_CHUNK_SECONDS) {

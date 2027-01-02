@@ -5,10 +5,15 @@
 ## Current Status
 
 - **Active Branch**: `main`
-- **Latest Version**: `v1.3.0`（AGPL-3.0，Public；配套 Skill `v1.7.0`）
+- **Latest Version**: `v1.4.0`（AGPL-3.0，Public；配套 Skill `v1.8.0`）
 - **Working State**: Clean，全量通过 `npm run check`
 
 ## Recently Completed
+
+- 完成 **`v1.4.0`（独立「合成站 Compose Station」多轨叠层合片台）**：
+  - **顶栏双工作区切换（「壳分离，内核共享」）**：顶栏新增 `片段工坊` \| `合成站` 双模式切换；片段工坊保持极简专注单片段开发，合成站提供独立上三栏（合成列表 + 片段/资源双源拖放池 | 纯净监视器 | 选中项时间/变换/音量 + 复用 `FieldRow` 的单实例独立参数与预设套用）+ 下方 100% 通栏可调高多轨时间轴。
+  - **纯宿主 `Track → Item` 编译内核（`@snoakari/core`）**：新增 [compositionHost.ts](../packages/core/src/runtime/compositionHost.ts) `createCompositionScene()`，将 `workspace/projects/<id>/compositions/*.json` 动态编译为标准 `SceneSpec`，通过子 `SceneHost` LRU 懒激活、离屏画布池隔离（`destination-out` 主框镂空完美穿透露出底层实机画面）、传统 `scheduleAudio` 片段预渲切片与 30s 窗口混音 + 多实例视频预览同步，零重复复用现有全部 7 种导出格式（直接出成片 MP4，或隐藏底层轨道一键合并导出单条 ProRes 4444 / WebM Alpha 透明总轨）。
+  - **高效率时间轴与全链路闭环**：支持拖拽磁吸（吸附 `0s`/播放头/相邻边）、同类型跨轨拖拽、左右手柄裁剪（自动补偿音视频 `mediaOffset`）、`S` 快捷键在播放头切分、轨道显隐/静音/独奏/锁定/上下层级调整、60fps 零 React 重渲染瞬态播放头、Undo/Redo 与防抖落盘；服务端 [compositions.ts](../packages/server/src/compositions.ts) 支持跨项目移动片段/提升资源时自动重写合成引用、`.zip` 项目包自动携带合成；`studio-cli.mjs` 与配套 Skill（`v1.8.0`）新增 `compose` 完整原子命令及 `snapshot`/`render compose:<scopeKey>`。
 
 - 完成 **`v1.3.0`（模块化项目/双层资源存储 + 前端工作台全面重构 + 自由打包导入导出 + AI CLI 升级）**：
   - **北极星原则与统一用语**：确立「最大化释放 AI 创意、绘制代码与审美能力，不分散注意力」为核心准则，统一 `项目 (Project)` / `公共区 (Common)` / `片段 (Clip)` / `资源 (Resource)` 用语；所有结构复杂度由 Server + `studio-cli` + UI 吸收。

@@ -8,6 +8,7 @@ import { Header } from './components/Header.js';
 import { LeftDock } from './components/LeftDock.js';
 import { StageArea } from './components/StageArea.js';
 import { InspectorPanel } from './components/InspectorPanel.js';
+import { ComposeWorkspace } from './components/compose/ComposeWorkspace.js';
 import { DiagnosticsBar } from './components/DiagnosticsBar.js';
 import { ExportModal } from './components/ExportModal.js';
 import { PresetModal } from './components/PresetModal.js';
@@ -38,6 +39,7 @@ export const App: React.FC = () => {
   const setRightWidth = useStudioStore(s => s.setRightWidth);
   const leftCollapsed = useStudioStore(s => s.leftCollapsed);
   const rightCollapsed = useStudioStore(s => s.rightCollapsed);
+  const workspaceMode = useStudioStore(s => s.workspaceMode);
   const toast = useStudioStore(s => s.toast);
 
   const [showObsToast, setShowObsToast] = useState(false);
@@ -137,6 +139,26 @@ export const App: React.FC = () => {
         e.preventDefault();
         const isMutedNow = !st.sfxEnabled || st.sfxVolume <= 0.001;
         st.setSfxEnabled(isMutedNow);
+      } else if (
+        st.workspaceMode === 'compose' &&
+        e.key.toLowerCase() === 's' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        st.selectedItemId
+      ) {
+        e.preventDefault();
+        st.splitCompositionItemAtPlayhead(st.selectedItemId);
+      } else if (
+        st.workspaceMode === 'compose' &&
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        st.selectedItemId
+      ) {
+        e.preventDefault();
+        st.deleteCompositionItem(st.selectedItemId);
       } else if (e.code === 'Escape' && st.obsMode) {
         setObsMode(false);
       }
@@ -233,27 +255,31 @@ export const App: React.FC = () => {
         <SplashOverlay />
         <Header />
 
-        <main className="flex min-h-0 flex-1 overflow-hidden">
-          <LeftDock />
-          {!leftCollapsed && (
-            <div
-              data-obs-hide="true"
-              onMouseDown={startResizeLeft}
-              className="w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[#6366f1]/45"
-            />
-          )}
+        {workspaceMode === 'compose' ? (
+          <ComposeWorkspace />
+        ) : (
+          <main className="flex min-h-0 flex-1 overflow-hidden">
+            <LeftDock />
+            {!leftCollapsed && (
+              <div
+                data-obs-hide="true"
+                onMouseDown={startResizeLeft}
+                className="w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[#6366f1]/45"
+              />
+            )}
 
-          <StageArea />
+            <StageArea mode="clips" />
 
-          {!rightCollapsed && (
-            <div
-              data-obs-hide="true"
-              onMouseDown={startResizeRight}
-              className="w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[#6366f1]/45"
-            />
-          )}
-          <InspectorPanel />
-        </main>
+            {!rightCollapsed && (
+              <div
+                data-obs-hide="true"
+                onMouseDown={startResizeRight}
+                className="w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[#6366f1]/45"
+              />
+            )}
+            <InspectorPanel />
+          </main>
+        )}
 
         <DiagnosticsBar />
 

@@ -244,9 +244,10 @@ export class VideoMediaManager {
     return this.urlResolver(srcOrKey);
   }
 
-  private getOrCreatePreviewEntry(url: string): PreviewVideoEntry | null {
+  private getOrCreatePreviewEntry(url: string, instanceKey?: string): PreviewVideoEntry | null {
     if (typeof document === 'undefined') return null;
-    let entry = this.previewEntries.get(url);
+    const mapKey = instanceKey ? `${url}::${instanceKey}` : url;
+    let entry = this.previewEntries.get(mapKey);
     if (entry) return entry;
 
     const video = document.createElement('video') as VideoWithRVFC;
@@ -346,7 +347,7 @@ export class VideoMediaManager {
 
     video.src = url;
     video.load();
-    this.previewEntries.set(url, entry);
+    this.previewEntries.set(mapKey, entry);
     return entry;
   }
 
@@ -423,7 +424,7 @@ export class VideoMediaManager {
       return this.preparedFrames.get(url) ?? null;
     }
 
-    const entry = this.getOrCreatePreviewEntry(url);
+    const entry = this.getOrCreatePreviewEntry(url, opts?.instanceKey);
     if (!entry) return null;
 
     entry.lastTouchSeq = this.touchSeq;
@@ -451,17 +452,24 @@ export class VideoMediaManager {
     this.touchSeq++;
   }
 
-  syncPreviewPlayback(timelineT: number, isPlaying: boolean, backdrop?: StageBackdropConfig | null): void {
+  syncPreviewPlayback(
+    timelineT: number,
+    isPlaying: boolean,
+    backdrop?: StageBackdropConfig | null,
+    masterAudio?: { enabled: boolean; volume: number } | null
+  ): void {
     if (this.mode !== 'preview') return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const backdropUrl =
       backdrop && backdrop.enabled && backdrop.kind === 'video' && backdrop.source
         ? this.resolveSrc(backdrop.source)
         : '';
+    const masterEnabled = masterAudio ? masterAudio.enabled : true;
+    const masterVol = masterAudio ? clamp(masterAudio.volume, 0, 1) : 1;
 
-    for (const entry of this.previewEntries.values()) {
+    for (const [mapKey, entry] of this.previewEntries.entries()) {
       const v = entry.video;
-      const isBackdrop = Boolean(backdropUrl && entry.url === backdropUrl);
+      const isBackdrop = Boolean(backdropUrl && mapKey === backdropUrl);
       const isActive = isBackdrop || entry.lastTouchSeq >= this.touchSeq - 1;
 
       if (!isPlaying || !isActive) {
@@ -480,16 +488,27 @@ export class VideoMediaManager {
         ? { offsetSec: backdrop!.offsetSec, loop: backdrop!.loop }
         : entry.lastOpts;
 
-      const targetTime = computeVideoTime(timelineT, entry.meta.duration, opts);
+      const effectiveT = isBackdrop ? timelineT : entry.lastTimelineT;
+      const targetTime = computeVideoTime(effectiveT, entry.meta.duration, opts);
       if (targetTime === null) {
         if (!v.paused) v.pause();
+        v.muted = true;
         continue;
       }
 
       v.loop = Boolean(opts.loop);
-      v.muted = isBackdrop ? Boolean(backdrop!.muted) : true;
-      if (isBackdrop && !backdrop!.muted) {
-        v.volume = clamp(backdrop!.volume ?? 1, 0, 1);
+      if (isBackdrop) {
+        const allowAudio = masterEnabled && !backdrop!.muted && masterVol > 0;
+        v.muted = !allowAudio;
+        if (allowAudio) {
+          v.volume = clamp((backdrop!.volume ?? 1) * masterVol, 0, 1);
+        }
+      } else if (opts.previewMuted === false && masterEnabled && masterVol > 0) {
+        const vol = clamp((opts.previewVolume ?? 1) * masterVol, 0, 1);
+        v.muted = vol <= 0.0001;
+        if (!v.muted) v.volume = vol;
+      } else {
+        v.muted = true;
       }
 
       const rate = clamp(typeof opts.playbackRate === 'number' ? opts.playbackRate : 1, 0.1, 4);

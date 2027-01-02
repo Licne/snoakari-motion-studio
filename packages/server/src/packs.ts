@@ -3,12 +3,16 @@ import path from 'node:path';
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
 import {
   assertInsideDir,
+  buildScopeKey,
   getClipDir,
   getClipStudioDir,
+  getCompositionFilePath,
   getProjectClipsDir,
+  getProjectCompositionsDir,
   readJsonSafe,
   sanitizeFileName,
   sanitizeSlug,
+  writeJsonAtomic,
   type WorkspacePaths
 } from './paths.js';
 import type { AssetRecord, AssetStore } from './assets.js';
@@ -32,6 +36,7 @@ export interface PackExportResult {
   clipCount: number;
   presetCount: number;
   resourceCount: number;
+  compositionCount?: number;
 }
 
 export interface PackImportResult {
@@ -41,6 +46,7 @@ export interface PackImportResult {
   importedClips: string[];
   importedResources: number;
   importedPresets: number;
+  importedCompositions?: string[];
 }
 
 interface PackResourceManifestItem {
@@ -60,6 +66,7 @@ interface PackManifest {
   includeResources: boolean;
   project?: ProjectRecord;
   clips: string[];
+  compositions?: string[];
   resources: PackResourceManifestItem[];
 }
 
@@ -143,6 +150,7 @@ export function exportModularPack(
   const zipEntries: Zippable = {};
   const scannedTexts: string[] = [];
   const clipIds: string[] = [];
+  const compositionIds: string[] = [];
   let presetCount = 0;
   let projectRec: ProjectRecord | undefined;
   let baseFileName = 'snoakari-pack';
@@ -166,6 +174,19 @@ export function exportModularPack(
         presetCount += presetStore.listPresetsForClip(proj.id, clip.id).length;
       }
       addDirFilesToZip(clipDir, `clips/${clip.id}`, opts.includePresets, zipEntries, scannedTexts);
+    }
+
+    const compDir = getProjectCompositionsDir(paths, proj.id);
+    if (fs.existsSync(compDir)) {
+      for (const ent of fs.readdirSync(compDir, { withFileTypes: true })) {
+        if (!ent.isFile() || !ent.name.endsWith('.json') || ent.name.startsWith('.')) continue;
+        const compId = ent.name.slice(0, -5);
+        const absFile = assertInsideDir(compDir, path.join(compDir, ent.name));
+        const text = fs.readFileSync(absFile, 'utf8');
+        zipEntries[`compositions/${compId}.json`] = strToU8(text);
+        scannedTexts.push(text);
+        compositionIds.push(compId);
+      }
     }
   } else {
     const clipId = opts.clipId;
@@ -231,6 +252,7 @@ export function exportModularPack(
     includeResources: opts.includeResources,
     project: projectRec,
     clips: clipIds,
+    compositions: compositionIds.length ? compositionIds : undefined,
     resources: packagedResources
   };
   zipEntries['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2));
@@ -249,7 +271,8 @@ export function exportModularPack(
     bytes: zipped.byteLength,
     clipCount: clipIds.length,
     presetCount,
-    resourceCount: packagedResources.length
+    resourceCount: packagedResources.length,
+    compositionCount: compositionIds.length
   };
 }
 
@@ -348,6 +371,7 @@ export async function importModularPack(
   fs.mkdirSync(clipsBaseDir, { recursive: true });
 
   const importedClips: string[] = [];
+  const clipIdRemap = new Map<string, string>();
   let importedPresets = 0;
 
   for (const rawClipId of manifest.clips || []) {
@@ -391,6 +415,41 @@ export async function importModularPack(
     }
 
     importedClips.push(finalClipId);
+    clipIdRemap.set(rawClipId, finalClipId);
+  }
+
+  // 3. Restore project compositions (rewriting resource refs & clip scopeKeys)
+  const importedCompositions: string[] = [];
+  const oldProjectId = manifest.project?.id;
+  if (manifest.targetType === 'project' && destProjectId && Array.isArray(manifest.compositions)) {
+    const destCompDir = getProjectCompositionsDir(paths, destProjectId);
+    fs.mkdirSync(destCompDir, { recursive: true });
+    for (const rawCompId of manifest.compositions) {
+      const compBytes = files[`compositions/${rawCompId}.json`];
+      if (!compBytes) continue;
+      let text = strFromU8(compBytes);
+      for (const [from, to] of refReplacements.entries()) {
+        if (text.includes(from)) text = text.split(from).join(to);
+      }
+      if (oldProjectId) {
+        for (const [oldClipId, newClipId] of clipIdRemap.entries()) {
+          const oldKey = `project/${oldProjectId}/${oldClipId}`;
+          const newKey = `project/${destProjectId}/${newClipId}`;
+          if (text.includes(oldKey)) text = text.split(oldKey).join(newKey);
+        }
+      }
+      try {
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        const cleanId = sanitizeSlug(rawCompId, 'composition');
+        parsed.id = cleanId;
+        parsed.projectId = destProjectId;
+        parsed.scopeKey = buildScopeKey(destProjectId, cleanId);
+        writeJsonAtomic(getCompositionFilePath(paths, destProjectId, cleanId), parsed);
+        importedCompositions.push(cleanId);
+      } catch {
+        // skip malformed composition JSON
+      }
+    }
   }
 
   return {
@@ -399,6 +458,7 @@ export async function importModularPack(
     projectName,
     importedClips,
     importedResources,
-    importedPresets
+    importedPresets,
+    importedCompositions
   };
 }

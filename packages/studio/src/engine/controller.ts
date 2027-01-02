@@ -8,6 +8,7 @@ import {
   SubtitleManager,
   VideoMediaManager,
   clamp,
+  createCompositionScene,
   exportGifToDisk,
   exportMp4ToDisk,
   exportPngSequenceToDisk,
@@ -21,6 +22,7 @@ import {
   type AgentSnapshotRequest,
   type AssetRecord,
   type BgMode,
+  type CompositionSpec,
   type ExportFinalizeResult,
   type ExportFormat,
   type ExportFps,
@@ -366,7 +368,12 @@ export class StudioEngineController {
 
       this.dirty = false;
       this.renderCurrentFrameSync();
-      this.video.syncPreviewPlayback(this.currentTime, this.playing, this.accessor.getBackdrop());
+      this.video.syncPreviewPlayback(
+        this.currentTime,
+        this.playing,
+        this.accessor.getBackdrop(),
+        this.accessor.getAudioSettings()
+      );
       this.emitTimeline();
     };
     this.rafId = requestAnimationFrame(tick);
@@ -477,7 +484,12 @@ export class StudioEngineController {
     return Array.from(out);
   }
 
-  collectVideoAudioClips(backdrop: StageBackdropConfig | null, forExport: boolean): VideoAudioClip[] {
+  collectVideoAudioClips(
+    scene: SceneSpec | null,
+    params: SceneParams,
+    backdrop: StageBackdropConfig | null,
+    forExport: boolean
+  ): VideoAudioClip[] {
     const clips: VideoAudioClip[] = [];
     if (
       backdrop &&
@@ -494,6 +506,13 @@ export class StudioEngineController {
         loop: backdrop.loop,
         volume: backdrop.volume
       });
+    }
+    if (scene && typeof scene.collectVideoAudioClips === 'function') {
+      for (const c of scene.collectVideoAudioClips(params) || []) {
+        if (c && c.source && (c.volume ?? 1) > 0) {
+          clips.push(c);
+        }
+      }
     }
     return clips;
   }
@@ -637,6 +656,31 @@ export class StudioEngineController {
     this.scheduleWaveformRefresh(90);
   }
 
+  async mountComposition(
+    getComposition: () => CompositionSpec | null,
+    resolveClip: (scopeKey: string) => SceneSpec | null,
+    preserveTime = false
+  ): Promise<SceneSpec | null> {
+    const initial = getComposition();
+    if (!initial) {
+      await this.mountScene(null, false);
+      return null;
+    }
+    const spec = createCompositionScene(getComposition, {
+      media: this.media,
+      video: this.video,
+      subtitles: this.subtitles,
+      audioAnalysis: this.audioAnalysis,
+      resolveClip,
+      onAsyncReady: () => this.markDirty(),
+      onError: err => {
+        for (const fn of this.diagnosticListeners) fn(err);
+      }
+    });
+    await this.mountScene(spec, preserveTime);
+    return spec;
+  }
+
   async loadSceneEntry(info: SceneEntryInfo, cacheBust?: number): Promise<SceneSpec | null> {
     const ts = cacheBust ?? Date.now();
     if (info.kind === 'module') {
@@ -747,7 +791,7 @@ export class StudioEngineController {
     const fileNamePrefix = overrides?.fileNamePrefix;
     const audioDataSources = this.collectAudioDataSources(scene, params);
     const videoSources = this.collectVideoSources(scene, params, backdrop, true);
-    const videoAudioClips = this.collectVideoAudioClips(backdrop, true);
+    const videoAudioClips = this.collectVideoAudioClips(scene, params, backdrop, true);
 
     // MP4 has no alpha channel; use solid black when checker backdrop is selected
     const effectiveBgFill = format === 'mp4' ? BG_EXPORT_FILLS[mode] ?? '#000000' : BG_EXPORT_FILLS[mode] ?? null;

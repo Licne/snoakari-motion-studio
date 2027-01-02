@@ -23,11 +23,17 @@ import { FfmpegManager, type FfmpegInstallMethod } from './ffmpeg.js';
 import { ExportJobManager, revealPathInOsExplorer, type ExportFormat } from './exports.js';
 import { AgentBridgeManager } from './agent.js';
 import { ServerAudioAnalyzer, type AudioAnalyzeOptions } from './audioAnalysis.js';
+import {
+  CompositionStore,
+  type CreateCompositionInput,
+  type UpdateCompositionPatch
+} from './compositions.js';
 
 const paths = resolveWorkspacePaths();
 const projectStore = new ProjectStore(paths);
 const assetStore = new AssetStore(paths);
 const presetStore = new PresetAndStateStore(paths);
+const compositionStore = new CompositionStore(paths);
 
 const app = new Hono();
 app.use('/api/*', cors());
@@ -51,12 +57,13 @@ const exportManager = new ExportJobManager(paths, ffmpegManager);
 const agentBridge = new AgentBridgeManager(paths);
 const audioAnalyzer = new ServerAudioAnalyzer(ffmpegManager);
 
-const watcher = chokidar.watch([paths.commonClips, paths.projects], {
+const watcher = chokidar.watch([paths.commonClips, paths.commonCompositions, paths.projects], {
   ignoreInitial: true,
   depth: 5,
   ignored: (p: string) => {
     const norm = p.replace(/\\/g, '/');
     return (
+      norm.endsWith('.tmp') ||
       norm.includes('/.studio/') ||
       norm.endsWith('/.studio') ||
       norm.includes('/resources/') ||
@@ -93,12 +100,14 @@ function listAllClips() {
 app.get('/api/health', c => {
   const projects = projectStore.list();
   const clips = scanScenes(paths, projects);
+  const compositions = compositionStore.list(projects, { scope: 'all' });
   return c.json({
     ok: true,
     workspace: paths.root,
     projectsCount: projects.length,
     scenesCount: clips.length,
     clipsCount: clips.length,
+    compositionsCount: compositions.length,
     connectedClients: sseClients.size,
     diagnosticsCount: agentBridge.getDiagnosticsCount(),
     capabilities: exportManager.getCapabilities()
@@ -415,10 +424,13 @@ app.delete('/api/projects/:projectId', c => {
     }
 
     if (mode === 'move-to-common') {
+      const allProjects = projectStore.list();
       const clips = listAllClips().filter(cl => cl.projectId === projectId);
       for (const clip of clips) {
-        moveClip(paths, assetStore, presetStore, clip.scopeKey, null);
+        const moved = moveClip(paths, assetStore, presetStore, clip.scopeKey, null);
+        compositionStore.rewriteClipScopeKey(allProjects, clip.scopeKey, moved.entry.scopeKey);
       }
+      compositionStore.moveProjectCompositionsToCommon(projectId);
     }
     projectStore.removeFolder(projectId);
     broadcastWorkspaceEvent('workspace-changed', { reason: 'project-deleted', projectId, mode });
@@ -485,6 +497,7 @@ app.post('/api/clips/move', async c => {
       return c.json({ error: `Target project not found: ${target}` }, 404);
     }
     const result = moveClip(paths, assetStore, presetStore, body.scopeKey, target);
+    compositionStore.rewriteClipScopeKey(projectStore.list(), body.scopeKey, result.entry.scopeKey);
     broadcastWorkspaceEvent('workspace-changed', {
       reason: 'clip-moved',
       from: body.scopeKey,
@@ -527,6 +540,98 @@ app.delete('/api/clips', c => {
     if (!scopeKey) return c.json({ error: 'Missing scopeKey' }, 400);
     deleteClip(paths, scopeKey);
     broadcastWorkspaceEvent('workspace-changed', { reason: 'clip-deleted', scopeKey });
+    return c.json({ ok: true });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Compositions (Multi-Track Layer Assembly) API
+// ---------------------------------------------------------------------------
+app.get('/api/compositions', c => {
+  const scope = (c.req.query('scope') || 'all') as 'all' | 'common' | 'project';
+  const projectId = c.req.query('projectId') || undefined;
+  const compositions = compositionStore.list(projectStore.list(), { scope, projectId });
+  return c.json({ compositions });
+});
+
+app.get('/api/compositions/item', c => {
+  const scopeKey = c.req.query('scopeKey') || '';
+  if (!scopeKey) return c.json({ error: 'Missing scopeKey' }, 400);
+  const comp = compositionStore.get(scopeKey);
+  if (!comp) return c.json({ error: `Composition not found: ${scopeKey}` }, 404);
+  return c.json({ composition: comp });
+});
+
+app.post('/api/compositions', async c => {
+  try {
+    const body = (await c.req.json()) as CreateCompositionInput;
+    const projId = body?.projectId && body.projectId !== 'common' ? body.projectId : null;
+    const proj = projId ? projectStore.get(projId) : null;
+    if (projId && !proj) {
+      return c.json({ error: `Project not found: ${projId}` }, 404);
+    }
+    const composition = compositionStore.create(
+      { ...body, projectId: projId },
+      proj
+        ? {
+            width: proj.defaultWidth,
+            height: proj.defaultHeight,
+            fps: proj.defaultFps
+          }
+        : undefined
+    );
+    broadcastWorkspaceEvent('workspace-changed', {
+      reason: 'composition-created',
+      scopeKey: composition.scopeKey
+    });
+    return c.json({ composition }, 201);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.patch('/api/compositions/item', async c => {
+  try {
+    const body = (await c.req.json()) as { scopeKey?: string; patch?: UpdateCompositionPatch };
+    const scopeKey = body?.scopeKey || c.req.query('scopeKey') || '';
+    if (!scopeKey) return c.json({ error: 'Missing scopeKey' }, 400);
+    const composition = compositionStore.update(scopeKey, body?.patch || {});
+    broadcastWorkspaceEvent('workspace-changed', {
+      reason: 'composition-updated',
+      scopeKey: composition.scopeKey
+    });
+    return c.json({ composition });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post('/api/compositions/duplicate', async c => {
+  try {
+    const body = (await c.req.json()) as { scopeKey?: string; newId?: string; newName?: string };
+    if (!body?.scopeKey) return c.json({ error: 'Missing scopeKey' }, 400);
+    const composition = compositionStore.duplicate(body.scopeKey, {
+      newId: body.newId,
+      newName: body.newName
+    });
+    broadcastWorkspaceEvent('workspace-changed', {
+      reason: 'composition-duplicated',
+      scopeKey: composition.scopeKey
+    });
+    return c.json({ composition }, 201);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.delete('/api/compositions/item', c => {
+  try {
+    const scopeKey = c.req.query('scopeKey') || '';
+    if (!scopeKey) return c.json({ error: 'Missing scopeKey' }, 400);
+    compositionStore.delete(scopeKey);
+    broadcastWorkspaceEvent('workspace-changed', { reason: 'composition-deleted', scopeKey });
     return c.json({ ok: true });
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
@@ -737,6 +842,7 @@ app.post('/api/assets/promote', async c => {
       return c.json({ error: 'Missing projectId or id' }, 400);
     }
     const result = promoteProjectAssetToCommon(paths, assetStore, body.projectId, body.id);
+    compositionStore.rewriteAssetRef(projectStore.list(), result.oldRef, result.newRef);
     broadcastWorkspaceEvent('workspace-changed', {
       reason: 'asset-promoted',
       oldRef: result.oldRef,

@@ -14,3 +14,4 @@ export * from './runtime/legacyAdapter.js';
 export * from './runtime/audioPlayer.js';
 export * from './runtime/defineScene.js';
 export * from './runtime/sceneHost.js';
+export * from './runtime/compositionHost.js';

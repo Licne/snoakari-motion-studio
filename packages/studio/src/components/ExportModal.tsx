@@ -31,8 +31,11 @@ export const ExportModal: React.FC = () => {
   const open = useStudioStore(s => s.exportModalOpen);
   const setOpen = useStudioStore(s => s.setExportModalOpen);
   const lang = useStudioStore(s => s.lang);
+  const workspaceMode = useStudioStore(s => s.workspaceMode);
   const scenes = useStudioStore(s => s.scenes);
   const activeKey = useStudioStore(s => s.activeKey);
+  const compositions = useStudioStore(s => s.compositions);
+  const activeCompositionKey = useStudioStore(s => s.activeCompositionKey);
   const activeProjectFilter = useStudioStore(s => s.activeProjectFilter);
   const presetsByScene = useStudioStore(s => s.presetsByScene);
   const bgMode = useStudioStore(s => s.bgMode);
@@ -82,8 +85,13 @@ export const ExportModal: React.FC = () => {
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
 
   const t = I18N[lang];
+  const isCompose = workspaceMode === 'compose';
   const activeRec = findLoadedClip(scenes, activeKey);
   const activeSpec = activeRec?.spec ?? null;
+  const activeComp = isCompose
+    ? compositions.find(c => c.scopeKey === activeCompositionKey) ?? null
+    : null;
+  const hasExportableTarget = isCompose ? Boolean(activeComp) : Boolean(activeSpec);
   const activePresets = useMemo(
     () => (activeKey ? presetsByScene[activeKey] || [] : []),
     [activeKey, presetsByScene]
@@ -138,9 +146,10 @@ export const ExportModal: React.FC = () => {
   const toggleBatchId = (id: string) => {
     setSelectedBatchIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
   };
-  const hasSceneAudio =
-    typeof activeSpec?.scheduleAudio === 'function' || typeof activeSpec?.scheduleAudioWindow === 'function';
-  const hasBackdropBaked = Boolean(backdrop.enabled && backdrop.source && backdrop.includeInExport);
+  const hasSceneAudio = isCompose
+    ? Boolean(activeComp && activeComp.tracks.some(tr => tr.enabled && !tr.muted && tr.items.some(it => it.enabled !== false && !it.muted)))
+    : typeof activeSpec?.scheduleAudio === 'function' || typeof activeSpec?.scheduleAudioWindow === 'function';
+  const hasBackdropBaked = Boolean(!isCompose && backdrop.enabled && backdrop.source && backdrop.includeInExport);
   const hasBackdropAudio = Boolean(
     hasBackdropBaked && backdrop.kind === 'video' && !backdrop.muted && backdrop.volume > 0
   );
@@ -441,11 +450,18 @@ export const ExportModal: React.FC = () => {
             </div>
           )}
 
+          {/* Compose transparent overlay workflow tip */}
+          {isCompose && (
+            <div className="rounded-lg border border-[#6366f1]/35 bg-[#6366f1]/10 px-3 py-2 text-xs text-[#c7d2fe]">
+              {t.composeExportTransparentTip}
+            </div>
+          )}
+
           {/* Primary Action or Progress */}
           {!isExporting ? (
             <button
               type="button"
-              disabled={!activeSpec}
+              disabled={!hasExportableTarget}
               onClick={() => void startExport(exportContainer)}
               className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-[#6366f1] text-xs font-semibold text-white shadow transition hover:bg-[#5254e8] disabled:opacity-45"
             >
@@ -483,7 +499,7 @@ export const ExportModal: React.FC = () => {
           <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
-              disabled={!activeSpec || isExporting}
+              disabled={!hasExportableTarget || isExporting}
               onClick={() => void exportStillPng()}
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#252832] bg-[#17191f] px-2 text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white disabled:opacity-40"
             >
@@ -492,7 +508,7 @@ export const ExportModal: React.FC = () => {
             </button>
             <button
               type="button"
-              disabled={!activeSpec || isExporting}
+              disabled={!hasExportableTarget || isExporting}
               onClick={() => void startExport('png-sequence')}
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#252832] bg-[#17191f] px-2 text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white disabled:opacity-40"
             >
@@ -501,7 +517,7 @@ export const ExportModal: React.FC = () => {
             </button>
             <button
               type="button"
-              disabled={!activeSpec || !hasAudio || isExporting}
+              disabled={!hasExportableTarget || !hasAudio || isExporting}
               onClick={() => void startExport('wav')}
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#252832] bg-[#17191f] px-2 text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white disabled:opacity-40"
             >

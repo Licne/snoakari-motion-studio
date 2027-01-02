@@ -10,6 +10,7 @@ export interface WorkspacePaths {
   projects: string;
   common: string;
   commonClips: string;
+  commonCompositions: string;
   commonResources: string;
   exports: string;
   tools: string;
@@ -32,6 +33,7 @@ export function resolveWorkspacePaths(): WorkspacePaths {
     projects: path.join(root, 'projects'),
     common: path.join(root, 'common'),
     commonClips: path.join(root, 'common', 'clips'),
+    commonCompositions: path.join(root, 'common', 'compositions'),
     commonResources: path.join(root, 'common', 'resources'),
     exports: path.join(root, 'exports'),
     tools: path.join(root, '.tools'),
@@ -48,6 +50,7 @@ export function resolveWorkspacePaths(): WorkspacePaths {
     paths.projects,
     paths.common,
     paths.commonClips,
+    paths.commonCompositions,
     paths.commonResources,
     paths.exports
   ]) {
@@ -122,6 +125,25 @@ export function getProjectDir(paths: WorkspacePaths, projectId: string): string 
 
 export function getProjectClipsDir(paths: WorkspacePaths, projectId: string): string {
   return assertInsideDir(paths.projects, path.join(getProjectDir(paths, projectId), 'clips'));
+}
+
+export function getProjectCompositionsDir(paths: WorkspacePaths, projectId: string): string {
+  return assertInsideDir(paths.projects, path.join(getProjectDir(paths, projectId), 'compositions'));
+}
+
+export function getCompositionsDir(paths: WorkspacePaths, projectId?: string | null): string {
+  if (projectId && projectId !== 'common') {
+    return getProjectCompositionsDir(paths, projectId);
+  }
+  return paths.commonCompositions;
+}
+
+export function getCompositionFilePath(paths: WorkspacePaths, projectId: string | null, compId: string): string {
+  if (!compId || compId.includes('/') || compId.includes('\\') || compId.includes('..')) {
+    throw new Error(`Invalid composition id: ${compId}`);
+  }
+  const dir = getCompositionsDir(paths, projectId);
+  return assertInsideDir(dir, path.join(dir, `${compId}.json`));
 }
 
 export function getProjectResourcesDir(paths: WorkspacePaths, projectId: string): string {

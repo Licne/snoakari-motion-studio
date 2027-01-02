@@ -12,6 +12,7 @@ workspace/projects/*
 workspace/common/clips/*
 !workspace/common/clips/demo-snoakari/
 workspace/common/clips/demo-snoakari/.studio/
+workspace/common/compositions/
 workspace/common/resources/*
 !workspace/common/resources/.gitkeep
 workspace/exports/*

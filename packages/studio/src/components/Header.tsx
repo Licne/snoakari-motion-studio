@@ -2,8 +2,10 @@ import React, { useMemo } from 'react';
 import {
   Download,
   Eye,
+  Film,
   Folder,
   Globe,
+  Layers,
   PanelLeft,
   PanelRight,
   Search,
@@ -17,9 +19,13 @@ import { StudioSelect } from './StudioSelect.js';
 export const Header: React.FC = () => {
   const lang = useStudioStore(s => s.lang);
   const setLang = useStudioStore(s => s.setLang);
+  const workspaceMode = useStudioStore(s => s.workspaceMode);
+  const setWorkspaceMode = useStudioStore(s => s.setWorkspaceMode);
   const projects = useStudioStore(s => s.projects);
   const scenes = useStudioStore(s => s.scenes);
   const activeKey = useStudioStore(s => s.activeKey);
+  const compositions = useStudioStore(s => s.compositions);
+  const activeCompositionKey = useStudioStore(s => s.activeCompositionKey);
   const resPresetId = useStudioStore(s => s.resPresetId);
   const customW = useStudioStore(s => s.customW);
   const customH = useStudioStore(s => s.customH);
@@ -41,13 +47,19 @@ export const Header: React.FC = () => {
   const setSettingsModalOpen = useStudioStore(s => s.setSettingsModalOpen);
 
   const t = I18N[lang];
+  const isCompose = workspaceMode === 'compose';
   const activeRec = findLoadedClip(scenes, activeKey);
   const activeSpec = activeRec?.spec ?? null;
-  const activeProj = activeRec?.info.projectId
-    ? projects.find(p => p.id === activeRec.info.projectId)
-    : null;
-  const activeClipTitle = activeSpec ? tLabel(activeSpec.meta.name, lang) || activeRec?.info.id : '—';
-  const locked = Boolean(activeSpec?.meta.lockAspect);
+  const activeComp = compositions.find(c => c.scopeKey === activeCompositionKey) ?? null;
+  const activeProjId = isCompose ? activeComp?.projectId ?? null : activeRec?.info.projectId ?? null;
+  const activeProj = activeProjId ? projects.find(p => p.id === activeProjId) : null;
+  const activeBreadcrumbTitle = isCompose
+    ? activeComp?.name || t.composeEmptyTitle
+    : activeSpec
+      ? tLabel(activeSpec.meta.name, lang) || activeRec?.info.id
+      : '—';
+  const hasExportableTarget = isCompose ? Boolean(activeComp) : Boolean(activeSpec);
+  const locked = !isCompose && Boolean(activeSpec?.meta.lockAspect);
 
   const resOptions = useMemo(
     () =>
@@ -106,13 +118,52 @@ export const Header: React.FC = () => {
           <span className="hidden text-sm font-semibold tracking-tight text-white sm:inline">SnoAkari</span>
         </div>
 
-        <span className="text-[#2f3340]">/</span>
+        {/* Top-Level Workspace Switcher: Clip Workshop | Compose Station */}
+        <div
+          role="tablist"
+          aria-label="Workspace Mode"
+          className="inline-flex items-center rounded-lg border border-[#252832] bg-[#0b0c10] p-0.5 text-xs"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!isCompose}
+            onClick={() => void setWorkspaceMode('clips')}
+            className={`inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 font-medium transition ${
+              !isCompose
+                ? 'bg-[#6366f1]/24 text-white shadow-sm'
+                : 'text-[#8b90a0] hover:text-white'
+            }`}
+          >
+            <Film className="h-3.5 w-3.5 text-[#a5b4fc]" />
+            <span>{t.workspaceClips}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isCompose}
+            onClick={() => void setWorkspaceMode('compose')}
+            className={`inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 font-medium transition ${
+              isCompose
+                ? 'bg-[#6366f1]/24 text-white shadow-sm'
+                : 'text-[#8b90a0] hover:text-white'
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5 text-[#a5b4fc]" />
+            <span>{t.workspaceCompose}</span>
+            {compositions.length > 0 && (
+              <span className="tabular-nums rounded bg-[#17191f] px-1 font-mono text-[0.625rem] text-[#9ca3b8]">
+                {compositions.length}
+              </span>
+            )}
+          </button>
+        </div>
 
         {/* Breadcrumb / Command Palette trigger */}
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          className="flex min-w-0 max-w-[22rem] items-center gap-1.5 rounded-md border border-[#252832] bg-[#17191f] px-2.5 py-1 text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white"
+          className="flex min-w-0 max-w-[19rem] items-center gap-1.5 rounded-md border border-[#252832] bg-[#17191f] px-2.5 py-1 text-xs text-[#d6d9e4] transition hover:border-[#3c4152] hover:text-white"
         >
           {activeProj ? (
             <Folder className="h-3.5 w-3.5 shrink-0 text-[#818cf8]" />
@@ -121,11 +172,11 @@ export const Header: React.FC = () => {
           )}
           <span className="truncate text-[#8b90a0]">{activeProj ? activeProj.name : t.commonArea}</span>
           <span className="text-[#4a4f60]">/</span>
-          <span className="truncate font-medium text-white">{activeClipTitle}</span>
-          <kbd className="ml-1 hidden rounded border border-[#2e3240] bg-[#111216] px-1 py-0.5 font-mono text-[0.6875rem] text-[#7a8094] md:inline">
+          <span className="truncate font-medium text-white">{activeBreadcrumbTitle}</span>
+          <kbd className="ml-1 hidden rounded border border-[#2e3240] bg-[#111216] px-1 py-0.5 font-mono text-[0.6875rem] text-[#7a8094] xl:inline">
             Ctrl K
           </kbd>
-          <Search className="ml-0.5 h-3 w-3 shrink-0 text-[#7a8094] md:hidden" />
+          <Search className="ml-0.5 h-3 w-3 shrink-0 text-[#7a8094] xl:hidden" />
         </button>
       </div>
 
@@ -199,7 +250,7 @@ export const Header: React.FC = () => {
         ) : (
           <button
             type="button"
-            disabled={!activeSpec}
+            disabled={!hasExportableTarget}
             onClick={() => setExportModalOpen(true)}
             className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[#6366f1] px-3 text-xs font-medium text-white shadow-sm transition hover:bg-[#5254e8] disabled:cursor-not-allowed disabled:opacity-45"
           >

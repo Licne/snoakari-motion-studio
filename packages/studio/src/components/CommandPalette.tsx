@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Camera, CopyPlus, Download, Film, Folder, FolderPlus, Globe, Plus, Search, Settings, Volume2, VolumeX } from 'lucide-react';
+import { Camera, CopyPlus, Download, Film, Folder, FolderPlus, Globe, Layers, Plus, Search, Settings, Volume2, VolumeX } from 'lucide-react';
 import { I18N, tLabel } from '../i18n/index.js';
 import { useStudioStore } from '../store/useStudioStore.js';
 
@@ -8,9 +8,14 @@ export const CommandPalette: React.FC = () => {
   const open = useStudioStore(s => s.commandPaletteOpen);
   const setOpen = useStudioStore(s => s.setCommandPaletteOpen);
   const lang = useStudioStore(s => s.lang);
+  const workspaceMode = useStudioStore(s => s.workspaceMode);
+  const setWorkspaceMode = useStudioStore(s => s.setWorkspaceMode);
   const projects = useStudioStore(s => s.projects);
   const scenes = useStudioStore(s => s.scenes);
+  const compositions = useStudioStore(s => s.compositions);
   const selectScene = useStudioStore(s => s.selectScene);
+  const selectComposition = useStudioStore(s => s.selectComposition);
+  const createComposition = useStudioStore(s => s.createComposition);
   const setActiveProjectFilter = useStudioStore(s => s.setActiveProjectFilter);
   const openProjectModal = useStudioStore(s => s.openProjectModal);
   const openClipCreateModal = useStudioStore(s => s.openClipCreateModal);
@@ -36,6 +41,19 @@ export const CommandPalette: React.FC = () => {
   const matchedProjects = useMemo(
     () => projects.filter(p => !query || p.name.toLowerCase().includes(query) || p.id.toLowerCase().includes(query)),
     [projects, query]
+  );
+
+  const matchedCompositions = useMemo(
+    () =>
+      compositions.filter(c => {
+        if (!query) return true;
+        return (
+          c.name.toLowerCase().includes(query) ||
+          c.id.toLowerCase().includes(query) ||
+          c.scopeKey.toLowerCase().includes(query)
+        );
+      }),
+    [compositions, query]
   );
 
   const matchedClips = useMemo(
@@ -84,6 +102,28 @@ export const CommandPalette: React.FC = () => {
                 </div>
                 {!query && (
                   <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        void setWorkspaceMode(workspaceMode === 'compose' ? 'clips' : 'compose');
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
+                    >
+                      <Layers className="h-3.5 w-3.5 text-[#a5b4fc]" />
+                      <span>{workspaceMode === 'compose' ? t.workspaceClips : t.workspaceCompose}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        void createComposition();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
+                    >
+                      <Plus className="h-3.5 w-3.5 text-[#a5b4fc]" />
+                      <span>{t.composeNewBtn}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -212,6 +252,38 @@ export const CommandPalette: React.FC = () => {
                     <span className="font-mono text-[0.6875rem] text-[#7a8094]">{p.id}</span>
                   </button>
                 ))}
+              </div>
+            )}
+
+            {/* Compositions */}
+            {matchedCompositions.length > 0 && (
+              <div className="mb-2">
+                <div className="px-2 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-[#6d7386]">
+                  {t.workspaceCompose}
+                </div>
+                {matchedCompositions.map(comp => {
+                  const proj = comp.projectId ? projectMap.get(comp.projectId) : null;
+                  return (
+                    <button
+                      key={comp.scopeKey}
+                      type="button"
+                      onClick={() => {
+                        void selectComposition(comp.scopeKey, false);
+                        setOpen(false);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-[#d6d9e4] hover:bg-[#6366f1]/20 hover:text-white"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Layers className="h-3.5 w-3.5 shrink-0 text-[#818cf8]" />
+                        <span className="truncate">{comp.name}</span>
+                      </span>
+                      <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[0.6875rem] text-[#7a8094]">
+                        {proj ? <Folder className="h-2.5 w-2.5" /> : <Globe className="h-2.5 w-2.5" />}
+                        <span>{proj ? proj.name : t.commonArea}</span>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
 

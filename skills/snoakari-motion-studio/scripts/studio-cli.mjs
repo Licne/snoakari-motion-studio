@@ -21,6 +21,7 @@
  *   node studio-cli.mjs clip move <scopeKey> --to <projectId|common>
  *   node studio-cli.mjs clip duplicate <scopeKey> [--id <slug>] [--name "..."] [--no-presets]
  *   node studio-cli.mjs clip delete <scopeKey>
+ *   node studio-cli.mjs compose list|create|get|add-track|add-item|update|duplicate|delete
  *   node studio-cli.mjs resource promote <projectId> <assetId>
  *   node studio-cli.mjs pack export --type clip|project [--project <projId>] [--clip <id>] [--no-presets] [--no-resources]
  *   node studio-cli.mjs pack import <zip-path> [--project <projId>] [--conflict rename|overwrite]
@@ -529,24 +530,231 @@ async function cmdAudio(positional, flags) {
   outJson(data);
 }
 
+async function cmdCompose(positional, flags) {
+  const sub = positional[1] || 'list';
+
+  if (sub === 'list') {
+    const qs = new URLSearchParams();
+    if (flags.project === 'common') {
+      qs.set('scope', 'common');
+    } else if (flags.project) {
+      qs.set('scope', 'project');
+      qs.set('projectId', flags.project);
+    } else if (flags.scope) {
+      qs.set('scope', flags.scope);
+    }
+    const q = qs.toString() ? `?${qs.toString()}` : '';
+    const data = await apiJson(`/api/compositions${q}`);
+    outJson({ ok: true, count: (data.compositions || []).length, compositions: data.compositions || [] });
+  }
+
+  if (sub === 'get') {
+    const scopeKey = positional[2] || flags.comp || flags.scopeKey;
+    if (!scopeKey) outJson({ ok: false, error: 'Usage: compose get <scopeKey>' }, 2);
+    const data = await apiJson(`/api/compositions/item?scopeKey=${encodeURIComponent(scopeKey)}`);
+    outJson({
+      ok: true,
+      composition: data.composition,
+      studioUrl: `${STUDIO_URL}/?compose=${encodeURIComponent(data.composition.scopeKey)}`
+    });
+  }
+
+  if (sub === 'create') {
+    const name = positional[2] || flags.name;
+    if (!name) outJson({ ok: false, error: 'Usage: compose create <name> [--id slug] [--project <projId>|common]' }, 2);
+    const body = {
+      name,
+      id: flags.id || undefined,
+      projectId: flags.project && flags.project !== 'common' ? flags.project : null,
+      description: flags.desc || flags.description || undefined,
+      width: flags.width ? Number(flags.width) : undefined,
+      height: flags.height ? Number(flags.height) : undefined,
+      fps: flags.fps ? Number(flags.fps) : undefined,
+      duration: flags.duration ? Number(flags.duration) : undefined
+    };
+    const data = await apiJson('/api/compositions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    outJson({
+      ok: true,
+      composition: data.composition,
+      studioUrl: `${STUDIO_URL}/?compose=${encodeURIComponent(data.composition.scopeKey)}`
+    });
+  }
+
+  if (sub === 'add-track') {
+    const scopeKey = positional[2] || flags.comp;
+    if (!scopeKey) outJson({ ok: false, error: 'Usage: compose add-track <scopeKey> --kind visual|audio [--name "..."]' }, 2);
+    const cur = (await apiJson(`/api/compositions/item?scopeKey=${encodeURIComponent(scopeKey)}`)).composition;
+    const kind = flags.kind === 'audio' ? 'audio' : 'visual';
+    const sameCount = (cur.tracks || []).filter(tr => tr.kind === kind).length;
+    const newTrack = {
+      id: flags.id || `${kind === 'audio' ? 'a' : 'v'}_${Date.now().toString(36)}`,
+      name: flags.name || `${kind === 'audio' ? 'A' : 'V'}${sameCount + 1}`,
+      kind,
+      enabled: true,
+      items: []
+    };
+    const tracks = [...(cur.tracks || [])];
+    if (kind === 'visual') {
+      const firstAudio = tracks.findIndex(tr => tr.kind === 'audio');
+      if (firstAudio >= 0) tracks.splice(firstAudio, 0, newTrack);
+      else tracks.push(newTrack);
+    } else {
+      tracks.push(newTrack);
+    }
+    const updated = await apiJson('/api/compositions/item', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scopeKey, patch: { tracks } })
+    });
+    outJson({ ok: true, track: newTrack, composition: updated.composition });
+  }
+
+  if (sub === 'add-item') {
+    const scopeKey = positional[2] || flags.comp;
+    if (!scopeKey) {
+      outJson(
+        {
+          ok: false,
+          error:
+            'Usage: compose add-item <compScopeKey> --kind clip|video|image|audio [--clip <scopeKey>] [--asset <asset://...>] [--track <trackId>] [--start 0] [--duration 5]'
+        },
+        2
+      );
+    }
+    const cur = (await apiJson(`/api/compositions/item?scopeKey=${encodeURIComponent(scopeKey)}`)).composition;
+    const kind = ['clip', 'video', 'image', 'audio'].includes(flags.kind)
+      ? flags.kind
+      : flags.clip
+        ? 'clip'
+        : 'video';
+    const targetTrackKind = kind === 'audio' ? 'audio' : 'visual';
+    const tracks = structuredClone(cur.tracks || []);
+    let track = flags.track
+      ? tracks.find(tr => tr.id === flags.track || tr.name === flags.track)
+      : tracks.find(tr => tr.kind === targetTrackKind);
+    if (!track) {
+      track = {
+        id: `${targetTrackKind === 'audio' ? 'a' : 'v'}_${Date.now().toString(36)}`,
+        name: targetTrackKind === 'audio' ? 'A1' : 'V1',
+        kind: targetTrackKind,
+        enabled: true,
+        items: []
+      };
+      tracks.push(track);
+    }
+
+    let parsedParams;
+    if (flags.params) {
+      try {
+        parsedParams = JSON.parse(flags.params);
+      } catch (err) {
+        outJson({ ok: false, error: `Invalid --params JSON: ${err.message}` }, 2);
+      }
+    }
+
+    const start = flags.start !== undefined ? Math.max(0, Number(flags.start)) : 0;
+    const duration = flags.duration !== undefined ? Math.max(0.05, Number(flags.duration)) : 5;
+    const item = {
+      id: flags.id || `${kind}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      name: flags.name || flags.clip || flags.asset || kind,
+      kind,
+      enabled: true,
+      start,
+      duration,
+      opacity: flags.opacity !== undefined ? Number(flags.opacity) : 1,
+      scale: flags.scale !== undefined ? Number(flags.scale) : 1,
+      x: flags.x !== undefined ? Number(flags.x) : 0,
+      y: flags.y !== undefined ? Number(flags.y) : 0,
+      volume: flags.volume !== undefined ? Number(flags.volume) : 1,
+      muted: flags.muted === 'true',
+      clipScopeKey: kind === 'clip' ? flags.clip : undefined,
+      presetName: flags.preset || undefined,
+      params: parsedParams,
+      timingMode: flags.timing || 'stretch',
+      loopDuration: flags['loop-duration'] ? Number(flags['loop-duration']) : undefined,
+      assetRef: kind !== 'clip' ? flags.asset || flags.ref : undefined,
+      mediaOffset: flags.offset !== undefined ? Number(flags.offset) : 0,
+      loop: flags.loop === 'true'
+    };
+    track.items.push(item);
+    track.items.sort((a, b) => a.start - b.start);
+    const nextDur = Math.max(cur.duration || 5, start + duration);
+    const updated = await apiJson('/api/compositions/item', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scopeKey, patch: { tracks, duration: nextDur } })
+    });
+    outJson({ ok: true, item, composition: updated.composition });
+  }
+
+  if (sub === 'update') {
+    const scopeKey = positional[2] || flags.comp;
+    if (!scopeKey) outJson({ ok: false, error: 'Usage: compose update <scopeKey> [--name "..."] [--duration N] [--tracks-json <file|json>]' }, 2);
+    const patch = {};
+    if (flags.name) patch.name = flags.name;
+    if (flags.desc !== undefined || flags.description !== undefined) patch.description = flags.desc ?? flags.description;
+    if (flags.width) patch.width = Number(flags.width);
+    if (flags.height) patch.height = Number(flags.height);
+    if (flags.fps) patch.fps = Number(flags.fps);
+    if (flags.duration) patch.duration = Number(flags.duration);
+    if (flags['tracks-json']) {
+      const raw = flags['tracks-json'];
+      const text = fs.existsSync(raw) ? fs.readFileSync(raw, 'utf8') : raw;
+      patch.tracks = JSON.parse(text);
+    }
+    const updated = await apiJson('/api/compositions/item', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scopeKey, patch })
+    });
+    outJson({ ok: true, composition: updated.composition });
+  }
+
+  if (sub === 'duplicate') {
+    const scopeKey = positional[2] || flags.comp;
+    if (!scopeKey) outJson({ ok: false, error: 'Usage: compose duplicate <scopeKey> [--id slug] [--name "..."]' }, 2);
+    const data = await apiJson('/api/compositions/duplicate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scopeKey, newId: flags.id, newName: flags.name })
+    });
+    outJson({ ok: true, composition: data.composition });
+  }
+
+  if (sub === 'delete') {
+    const scopeKey = positional[2] || flags.comp;
+    if (!scopeKey) outJson({ ok: false, error: 'Usage: compose delete <scopeKey>' }, 2);
+    await apiJson(`/api/compositions/item?scopeKey=${encodeURIComponent(scopeKey)}`, { method: 'DELETE' });
+    outJson({ ok: true, deleted: scopeKey });
+  }
+
+  outJson({ ok: false, error: `Unknown compose subcommand: ${sub}` }, 2);
+}
+
 const { positional, flags } = parseArgs(process.argv.slice(2));
 const cmd = positional[0];
 
 if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
-  console.log(`SnoAkari Motion Studio CLI (v1.5)
+  console.log(`SnoAkari Motion Studio CLI (v1.8)
 Creative Essentials, Visual & Audio Self-Check:
   health                                        Check API status, connected Studio tabs & FFmpeg support
   clip create <id> [--project <p>] [--template] Create a clip scaffold and return its index.ts path
-  snapshot [scopeKey] [--frames 6] [--times ..] Render a visual contact-sheet (or --single <t|playhead>) PNG
+  snapshot [scopeKey|compose:key] [--frames 6]  Render a visual contact-sheet (or --single <t|playhead>) PNG
   live | diagnostics                            Read live Studio playhead, active params & runtime/WebGL errors
   audio analyze <asset://...|file> [flags]      Extract BPM, beats, ±16ms onsets, energy sections & silences
-  render [scopeKey] [--format mp4|gif|...]      Trigger GPU render export from CLI into workspace/exports/
+  render [scopeKey|compose:key] [--format ...]  Trigger GPU render export from CLI into workspace/exports/
   resources [--project <p>] [--kind <k>]        List project & common resources with asset:// refs
   upload <file> [--project <p>|common]          Upload local image/video/audio/font/subtitle resource
 
-Workspace Organization:
+Workspace & Multi-Track Compose Organization:
   project list|create|update|delete             Manage Projects (workspace/projects/)
   clip list|create|move|duplicate|delete        List, scaffold, move, duplicate, or delete Clips
+  compose list|create|get|add-track|add-item|update|duplicate|delete
+                                                Manage multi-track Compositions (Compose Station)
   resource list|import|promote                  Manage dual-layer Project & Common Resources
   pack export|import                            Export/import modular .zip packs (presets & resources optional)
   state|presets|exports|capabilities            Inspect UI state, presets, rendered exports, and FFmpeg`);
@@ -567,6 +775,11 @@ switch (cmd) {
   case 'clip':
   case 'clips':
     await cmdClips(positional, flags);
+    break;
+  case 'compose':
+  case 'composition':
+  case 'compositions':
+    await cmdCompose(positional, flags);
     break;
   case 'scenes':
     await cmdClips(['clip', 'list'], flags);

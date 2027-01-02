@@ -2,6 +2,8 @@ import {
   resolveAssetApiUrl,
   type AssetKind,
   type AssetRecord,
+  type CompositionSpec,
+  type CreateCompositionInput,
   type ExportFileItem,
   type ExportFinalizeResult,
   type ExportFps,
@@ -20,6 +22,7 @@ import {
   type SceneMemory,
   type ServerCapabilities,
   type StudioBridge,
+  type UpdateCompositionPatch,
   type WorkspaceStatePayload
 } from '@snoakari/core';
 
@@ -150,6 +153,70 @@ export class HttpStudioBridge implements StudioBridge {
   async deleteClip(scopeKey: string): Promise<void> {
     await checkJson(
       await fetch(`${this.apiBase}/clips?scopeKey=${encodeURIComponent(scopeKey)}`, { method: 'DELETE' })
+    );
+  }
+
+  // Compositions (Multi-Track Compose Station)
+  async listCompositions(opts?: {
+    scope?: 'all' | 'common' | 'project';
+    projectId?: string;
+  }): Promise<CompositionSpec[]> {
+    const qs = new URLSearchParams();
+    if (opts?.scope) qs.set('scope', opts.scope);
+    if (opts?.projectId) qs.set('projectId', opts.projectId);
+    const q = qs.toString() ? `?${qs.toString()}` : '';
+    const data = await checkJson<{ compositions: CompositionSpec[] }>(
+      await fetch(`${this.apiBase}/compositions${q}`, { cache: 'no-store' })
+    );
+    return data.compositions || [];
+  }
+
+  async getComposition(scopeKey: string): Promise<CompositionSpec> {
+    const data = await checkJson<{ composition: CompositionSpec }>(
+      await fetch(`${this.apiBase}/compositions/item?scopeKey=${encodeURIComponent(scopeKey)}`, { cache: 'no-store' })
+    );
+    return data.composition;
+  }
+
+  async createComposition(input: CreateCompositionInput): Promise<CompositionSpec> {
+    const data = await checkJson<{ composition: CompositionSpec }>(
+      await fetch(`${this.apiBase}/compositions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input)
+      })
+    );
+    return data.composition;
+  }
+
+  async updateComposition(scopeKey: string, patch: UpdateCompositionPatch): Promise<CompositionSpec> {
+    const data = await checkJson<{ composition: CompositionSpec }>(
+      await fetch(`${this.apiBase}/compositions/item`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scopeKey, patch })
+      })
+    );
+    return data.composition;
+  }
+
+  async duplicateComposition(
+    scopeKey: string,
+    opts?: { newId?: string; newName?: string }
+  ): Promise<CompositionSpec> {
+    const data = await checkJson<{ composition: CompositionSpec }>(
+      await fetch(`${this.apiBase}/compositions/duplicate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scopeKey, ...(opts || {}) })
+      })
+    );
+    return data.composition;
+  }
+
+  async deleteComposition(scopeKey: string): Promise<void> {
+    await checkJson(
+      await fetch(`${this.apiBase}/compositions/item?scopeKey=${encodeURIComponent(scopeKey)}`, { method: 'DELETE' })
     );
   }
 

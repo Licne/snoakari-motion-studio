@@ -48,7 +48,8 @@ function formatTimecode(sec: number): string {
     : `${safe.toFixed(2)}s`;
 }
 
-export const StageArea: React.FC = () => {
+export const StageArea: React.FC<{ mode?: 'clips' | 'compose' }> = ({ mode = 'clips' }) => {
+  const isCompose = mode === 'compose';
   const lang = useStudioStore(s => s.lang);
   const bgMode = useStudioStore(s => s.bgMode);
   const setBgMode = useStudioStore(s => s.setBgMode);
@@ -85,6 +86,8 @@ export const StageArea: React.FC = () => {
   const exportFps = useStudioStore(s => s.exportFps);
   const scenes = useStudioStore(s => s.scenes);
   const activeKey = useStudioStore(s => s.activeKey);
+  const compositions = useStudioStore(s => s.compositions);
+  const activeCompositionKey = useStudioStore(s => s.activeCompositionKey);
   const isExporting = useStudioStore(s => s.isExporting);
   const exportFormat = useStudioStore(s => s.exportFormat);
   const exportProgress = useStudioStore(s => s.exportProgress);
@@ -116,14 +119,22 @@ export const StageArea: React.FC = () => {
   const t = I18N[lang];
   const activeRec = findLoadedClip(scenes, activeKey);
   const activeSpec = activeRec?.spec ?? null;
-  const activeTitle = activeSpec ? tLabel(activeSpec.meta.name, lang) || activeRec?.info.id : '—';
+  const activeComp = isCompose
+    ? compositions.find(c => c.scopeKey === activeCompositionKey) ?? null
+    : null;
+  const hasActiveTarget = isCompose ? Boolean(activeComp) : Boolean(activeSpec);
+  const activeTitle = isCompose
+    ? activeComp?.name || '—'
+    : activeSpec
+      ? tLabel(activeSpec.meta.name, lang) || activeRec?.info.id
+      : '—';
   const timelineMarkers = React.useMemo(() => {
-    const raw = activeSpec?.meta.markers;
+    const raw = isCompose ? activeComp?.markers : activeSpec?.meta.markers;
     if (!Array.isArray(raw) || raw.length === 0) return [];
     return [...raw]
       .filter(m => m && Number.isFinite(m.time))
       .sort((a, b) => a.time - b.time);
-  }, [activeSpec]);
+  }, [isCompose, activeComp, activeSpec]);
   const isMuted = !sfxEnabled || sfxVolume <= 0.001;
   const effectiveVolPct = isMuted ? 0 : Math.round(sfxVolume * 100);
 
@@ -287,6 +298,7 @@ export const StageArea: React.FC = () => {
 
   const handleStageDrop = (e: React.DragEvent) => {
     setIsDropOver(false);
+    if (isCompose) return;
     const resRaw = e.dataTransfer.getData(RESOURCE_DRAG_MIME);
     if (resRaw) {
       e.preventDefault();
@@ -352,15 +364,19 @@ export const StageArea: React.FC = () => {
               {t[c.key]}
             </button>
           ))}
-          <div className="mx-1 h-4 w-px bg-[#252832]" />
-          <BackdropPopover />
+          {!isCompose && (
+            <>
+              <div className="mx-1 h-4 w-px bg-[#252832]" />
+              <BackdropPopover />
+            </>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Quick Single-Frame Still PNG */}
           <button
             type="button"
-            disabled={!activeSpec || isExporting}
+            disabled={!hasActiveTarget || isExporting}
             onClick={() => void exportStillPng()}
             title={t.stillPngTip}
             className="inline-flex h-6 items-center gap-1 rounded-md border border-[#252832] bg-[#17191f] px-2 text-xs text-[#9ea3b4] transition hover:border-[#3c4152] hover:text-white disabled:opacity-40"
@@ -804,62 +820,64 @@ export const StageArea: React.FC = () => {
             </div>
           )}
 
-          <div
-            ref={scrubberWrapRef}
-            className={`relative flex items-center ${
-              waveform ? 'h-7 overflow-hidden rounded border border-[#252832]/85 bg-[#0c0d10]/90' : 'h-4'
-            }`}
-          >
-            {waveform && (
-              <canvas
-                ref={waveformCanvasRef}
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 h-full w-full"
-              />
-            )}
-            {exportRangeEnabled && (
-              <div
-                aria-hidden="true"
-                className={`pointer-events-none absolute ${
-                  waveform
-                    ? 'inset-y-0 border-x border-[#818cf8]/75 bg-[#6366f1]/22'
-                    : 'top-1/2 h-1.5 -translate-y-1/2 rounded-full bg-[#6366f1]/55'
-                }`}
-                style={{
-                  left: `${rangeStartPct}%`,
-                  width: `${Math.max(1, rangeEndPct - rangeStartPct)}%`
+          {!isCompose && (
+            <div
+              ref={scrubberWrapRef}
+              className={`relative flex items-center ${
+                waveform ? 'h-7 overflow-hidden rounded border border-[#252832]/85 bg-[#0c0d10]/90' : 'h-4'
+              }`}
+            >
+              {waveform && (
+                <canvas
+                  ref={waveformCanvasRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 h-full w-full"
+                />
+              )}
+              {exportRangeEnabled && (
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute ${
+                    waveform
+                      ? 'inset-y-0 border-x border-[#818cf8]/75 bg-[#6366f1]/22'
+                      : 'top-1/2 h-1.5 -translate-y-1/2 rounded-full bg-[#6366f1]/55'
+                  }`}
+                  style={{
+                    left: `${rangeStartPct}%`,
+                    width: `${Math.max(1, rangeEndPct - rangeStartPct)}%`
+                  }}
+                />
+              )}
+              <input
+                ref={sliderRef}
+                type="range"
+                className={`studio-range relative z-10 ${waveform ? 'studio-range-wave' : ''}`}
+                min={0}
+                max={duration.toFixed(2)}
+                step={0.01}
+                defaultValue={0}
+                disabled={isExporting}
+                onPointerDown={() => {
+                  if (!isScrubbingRef.current) {
+                    resumeAfterScrubRef.current = studioEngine.isPlaying();
+                    isScrubbingRef.current = true;
+                  }
+                }}
+                onChange={e => {
+                  studioEngine.pause();
+                  studioEngine.seekTo(parseFloat(e.target.value));
+                }}
+                onPointerUp={() => {
+                  const shouldResume = resumeAfterScrubRef.current;
+                  resumeAfterScrubRef.current = false;
+                  isScrubbingRef.current = false;
+                  if (shouldResume && studioEngine.getCurrentTime() < duration - 0.02) {
+                    studioEngine.resume();
+                  }
                 }}
               />
-            )}
-            <input
-              ref={sliderRef}
-              type="range"
-              className={`studio-range relative z-10 ${waveform ? 'studio-range-wave' : ''}`}
-              min={0}
-              max={duration.toFixed(2)}
-              step={0.01}
-              defaultValue={0}
-              disabled={isExporting}
-              onPointerDown={() => {
-                if (!isScrubbingRef.current) {
-                  resumeAfterScrubRef.current = studioEngine.isPlaying();
-                  isScrubbingRef.current = true;
-                }
-              }}
-              onChange={e => {
-                studioEngine.pause();
-                studioEngine.seekTo(parseFloat(e.target.value));
-              }}
-              onPointerUp={() => {
-                const shouldResume = resumeAfterScrubRef.current;
-                resumeAfterScrubRef.current = false;
-                isScrubbingRef.current = false;
-                if (shouldResume && studioEngine.getCurrentTime() < duration - 0.02) {
-                  studioEngine.resume();
-                }
-              }}
-            />
-          </div>
+            </div>
+          )}
         </div>
 
         {/* Duration Input */}

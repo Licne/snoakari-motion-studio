@@ -42,6 +42,11 @@ export interface VideoFrameOptions {
   playbackRate?: number;
   offsetSec?: number;
   clampToEnd?: boolean;
+  /** Optional key separating multiple simultaneous preview instances of the same video asset */
+  instanceKey?: string;
+  /** Preview-mode audio control for composition video items */
+  previewMuted?: boolean;
+  previewVolume?: number;
 }
 
 export interface VideoAssetMeta {
@@ -364,12 +369,17 @@ export interface SceneSpec<TParams extends SceneParams = SceneParams> {
     sfx: SfxLib,
     audioCtxTimeOffset?: number
   ): void;
+  /** Optional async audio preparation hook (e.g. pre-rendering offset clip SFX buffers for chunked export). */
+  prepareAudio?(): Promise<void>;
   /** Optional dynamic media reference collector for export warmup & offline decoders. */
   collectMediaRefs?(params: TParams): {
+    images?: string[];
     audio?: string[];
     videos?: string[];
     subtitles?: string[];
   };
+  /** Optional timed video audio clips for offline export mixing and live preview. */
+  collectVideoAudioClips?(params: TParams): VideoAudioClip[];
   dispose?(): void;
 }
 
@@ -447,6 +457,7 @@ export interface PackExportResult {
   clipCount: number;
   presetCount: number;
   resourceCount: number;
+  compositionCount?: number;
 }
 
 export interface PackImportResult {
@@ -456,7 +467,96 @@ export interface PackImportResult {
   importedClips: string[];
   importedResources: number;
   importedPresets: number;
+  importedCompositions?: string[];
 }
+
+export type WorkspaceMode = 'clips' | 'compose';
+export type CompositionTrackKind = 'visual' | 'audio';
+export type CompositionItemKind = 'clip' | 'video' | 'image' | 'audio';
+export type CompositionTimingMode = 'stretch' | 'loop' | 'hold';
+export type CompositionBlendMode = 'source-over' | 'screen' | 'lighter' | 'multiply' | 'overlay';
+
+export interface CompositionItem {
+  id: string;
+  name: string;
+  kind: CompositionItemKind;
+  enabled?: boolean;
+  start: number;
+  duration: number;
+  // Visual compositing (clip / video / image)
+  opacity?: number;
+  x?: number;
+  y?: number;
+  scale?: number;
+  blendMode?: CompositionBlendMode;
+  fit?: StageBackdropFit;
+  // Audio controls (clip / video / audio)
+  muted?: boolean;
+  volume?: number;
+  fadeIn?: number;
+  fadeOut?: number;
+  // Clip item specifics
+  clipScopeKey?: string;
+  presetName?: string;
+  params?: SceneParams;
+  timingMode?: CompositionTimingMode;
+  loopDuration?: number;
+  // Media item specifics (video / image / audio)
+  assetRef?: string;
+  mediaOffset?: number;
+  loop?: boolean;
+}
+
+export interface CompositionTrack {
+  id: string;
+  name: string;
+  kind: CompositionTrackKind;
+  enabled: boolean;
+  muted?: boolean;
+  solo?: boolean;
+  locked?: boolean;
+  volume?: number;
+  opacity?: number;
+  items: CompositionItem[];
+}
+
+export interface CompositionSpec {
+  id: string;
+  /** Globally unique key: `common/<id>` or `project/<projectId>/<id>` */
+  scopeKey: string;
+  /** `null` means Common area; string means Project ID */
+  projectId: string | null;
+  name: string;
+  description?: string;
+  width: number;
+  height: number;
+  fps: ExportFps;
+  duration: number;
+  /**
+   * Tracks ordered bottom-to-top for rendering:
+   * visual index 0 is bottommost (background), highest visual index is topmost (foreground/stinger).
+   */
+  tracks: CompositionTrack[];
+  markers?: TimelineMarker[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateCompositionInput {
+  id?: string;
+  name: string;
+  projectId?: string | null;
+  description?: string;
+  width?: number;
+  height?: number;
+  fps?: ExportFps;
+  duration?: number;
+  tracks?: CompositionTrack[];
+}
+
+export type UpdateCompositionPatch = Partial<
+  Pick<CompositionSpec, 'name' | 'description' | 'width' | 'height' | 'fps' | 'duration' | 'tracks' | 'markers'>
+>;
 
 export interface SceneMemory {
   params: SceneParams;
@@ -483,6 +583,8 @@ export interface GlobalPrefs {
   exportMoreOpen?: boolean;
   lastSceneId?: string | null;
   lastProjectFilter?: string;
+  lastWorkspaceMode?: WorkspaceMode;
+  lastCompositionKey?: string | null;
   leftWidth?: number;
   rightWidth?: number;
   leftCollapsed?: boolean;
@@ -692,6 +794,13 @@ export interface StudioBridge {
     opts?: { newId?: string; newName?: string; includePresets?: boolean }
   ): Promise<SceneEntryInfo>;
   deleteClip(scopeKey: string): Promise<void>;
+
+  listCompositions(opts?: { scope?: 'all' | 'common' | 'project'; projectId?: string }): Promise<CompositionSpec[]>;
+  getComposition(scopeKey: string): Promise<CompositionSpec>;
+  createComposition(input: CreateCompositionInput): Promise<CompositionSpec>;
+  updateComposition(scopeKey: string, patch: UpdateCompositionPatch): Promise<CompositionSpec>;
+  duplicateComposition(scopeKey: string, opts?: { newId?: string; newName?: string }): Promise<CompositionSpec>;
+  deleteComposition(scopeKey: string): Promise<void>;
 
   listAssets(opts?: { scope?: 'all' | 'common' | 'project'; projectId?: string; kind?: AssetKind }): Promise<AssetRecord[]>;
   uploadAsset(

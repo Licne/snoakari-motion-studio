@@ -227,6 +227,9 @@ export class SceneHost {
 
     const dynamicRefs = scene.collectMediaRefs?.(opts.params);
     if (dynamicRefs) {
+      for (const img of dynamicRefs.images || []) {
+        if (img) warmupTasks.push(this.media.ensureImage(img));
+      }
       for (const v of dynamicRefs.videos || []) {
         if (v) warmupTasks.push(this.video.ensureVideo(v));
       }

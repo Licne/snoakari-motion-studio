@@ -228,7 +228,10 @@ export class LiveAudioPlayer {
       return;
     }
 
-    // Fallback live schedule (e.g. ultra-long >120s scenes & sequences)
+    // Fallback live schedule (e.g. ultra-long >120s scenes & compositions)
+    if (typeof scene.prepareAudio === 'function') {
+      await scene.prepareAudio();
+    }
     if (audioDataSources.length) {
       await this.media.predecodeAudioForContext(this.liveCtx, audioDataSources);
     }

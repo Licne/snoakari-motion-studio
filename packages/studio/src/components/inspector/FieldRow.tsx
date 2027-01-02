@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Film, Image as ImageIcon, Music, Pause, Play, RotateCcw, Upload, X } from 'lucide-react';
-import type { AssetRecord, SchemaField } from '@snoakari/core';
+import type { AssetKind, AssetRecord, SchemaField } from '@snoakari/core';
 import { DEFAULT_FONT_OPTIONS, I18N, tLabel } from '../../i18n/index.js';
 import { studioEngine } from '../../engine/controller.js';
 import { audioAudition, type AudioAuditionState } from '../../engine/audioAudition.js';
@@ -13,13 +13,27 @@ interface FieldRowProps {
   value: unknown;
   assets: AssetRecord[];
   activeProjectId: string | null;
+  onChangeValue?: (key: string, value: unknown) => void;
+  onResetValue?: (key: string) => void;
+  onUploadBind?: (key: string, file: File, kind: AssetKind) => Promise<void>;
 }
 
-export const FieldRow: React.FC<FieldRowProps> = ({ field, value, assets, activeProjectId }) => {
+export const FieldRow: React.FC<FieldRowProps> = ({
+  field,
+  value,
+  assets,
+  activeProjectId,
+  onChangeValue,
+  onResetValue,
+  onUploadBind
+}) => {
   const lang = useStudioStore(s => s.lang);
-  const setParam = useStudioStore(s => s.setParam);
-  const resetSingleParam = useStudioStore(s => s.resetSingleParam);
-  const uploadAssetAndBind = useStudioStore(s => s.uploadAssetAndBind);
+  const storeSetParam = useStudioStore(s => s.setParam);
+  const storeResetSingleParam = useStudioStore(s => s.resetSingleParam);
+  const storeUploadAssetAndBind = useStudioStore(s => s.uploadAssetAndBind);
+  const setParam = onChangeValue ?? storeSetParam;
+  const resetSingleParam = onResetValue ?? storeResetSingleParam;
+  const uploadAssetAndBind = onUploadBind ?? storeUploadAssetAndBind;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dropActive, setDropActive] = useState(false);
   const [audition, setAudition] = useState<AudioAuditionState | null>(null);

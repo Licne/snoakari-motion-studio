@@ -10,7 +10,7 @@ license: AGPL-3.0
 metadata:
   author: Licne
   repository: https://github.com/Licne/snoakari-motion-studio
-  version: "1.7.0"
+  version: "1.8.0"
 ---
 
 # SnoAkari Motion Studio Skill
@@ -37,7 +37,7 @@ Load detailed API references on demand:
 - **Core `defineScene` & `schema` API**: [scene-api.md](./references/scene-api.md)
 - **WebGL2 (`createWebGLLayer` & `createShaderLayer`) & Video Shaders**: [webgl-video-shaders.md](./references/webgl-video-shaders.md)
 - **Long-Form Films, Multi-Track Audio, Beats & SRT**: [long-form-production.md](./references/long-form-production.md)
-- **Projects, Moving/Duplicating Clips, Resources & `.zip` Packs**: [project-ops.md](./references/project-ops.md)
+- **Projects, Multi-Track Compose Station, Moving/Duplicating Clips, Resources & `.zip` Packs**: [project-ops.md](./references/project-ops.md)
 
 ---
 
